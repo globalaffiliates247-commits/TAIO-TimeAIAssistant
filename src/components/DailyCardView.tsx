@@ -408,7 +408,11 @@ export const DailyCardView: React.FC = () => {
                                 ? 'bg-rose-50 text-rose-700 border border-rose-200' 
                                 : 'bg-amber-50 text-amber-700 border border-amber-200'
                             }`}
-                            title={language === 'en' ? `Task postponed ${item.carryCount} times from previous days` : `Việc đã dời ${item.carryCount} lần từ các ngày trước`}
+                            title={
+                              language === 'en'
+                                ? `Moved ${item.carryCount} time(s)${item.originalDate ? ` · Original date: ${item.originalDate}` : ''}`
+                                : `Đã dời ${item.carryCount} lần${item.originalDate ? ` · Ngày gốc: ${item.originalDate}` : ''}`
+                            }
                           >
                             ↻{item.carryCount}
                           </span>

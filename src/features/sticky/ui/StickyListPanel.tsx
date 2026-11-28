@@ -14,13 +14,16 @@ import {
 } from '../model/stickyStore';
 import { STICKY_COLORS, StickyColor, StickyNote, getStickyNoteTitle } from '../model/stickyTypes';
 import { useApp } from '@/context/AppContext';
+import { useT } from '@/i18n/useT';
 import { getDeviceCalendarDate } from '@/core/clock';
+import { getPreviousDay } from '@/features/dayclose';
 import { 
   Search, 
   Plus, 
   X, 
   Trash2, 
   Calendar, 
+  CalendarPlus,
   StickyNote as NoteIcon, 
   Layers,
   ArrowUpDown
@@ -29,9 +32,12 @@ import {
 export const StickyListPanel: React.FC<{ isPhone?: boolean }> = ({ isPhone = false }) => {
   const { notes, activeId, listPanelOpen } = useStickyState();
   const { language, showToast } = useApp();
+  const { t } = useT();
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'modified' | 'created' | 'color'>('modified');
   const today = getDeviceCalendarDate();
+  const [createDayOpen, setCreateDayOpen] = useState(false);
+  const [newDayDate, setNewDayDate] = useState(() => getPreviousDay(today));
 
   if (!listPanelOpen) return null;
 
@@ -293,12 +299,81 @@ export const StickyListPanel: React.FC<{ isPhone?: boolean }> = ({ isPhone = fal
         )}
 
         {/* Section 2: Nhật ký */}
-        <div className="px-2 pt-3 pb-1 border-t border-slate-100">
+        <div className="px-2 pt-3 pb-1 border-t border-slate-100 flex items-center justify-between">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
             <Calendar className="w-3 h-3" />
             <span>{language === 'vi' ? 'Nhật ký' : 'Journals'}</span>
           </span>
+          <button
+            type="button"
+            onClick={() => setCreateDayOpen(v => !v)}
+            title={t('journal:dateChange.addDaySheetTitle', 'Tạo phiếu nhật ký cho ngày bất kỳ')}
+            className="text-[10px] font-semibold text-amber-700 hover:text-amber-900 hover:bg-amber-50 px-1.5 py-0.5 rounded-md flex items-center gap-1 transition-colors cursor-pointer"
+          >
+            <CalendarPlus className="w-3 h-3" />
+            <span>{t('journal:dateChange.addDaySheet', '+ Phiếu ngày')}</span>
+          </button>
         </div>
+
+        {/* PRD v0.3.58 Part C1: Create day sticky for any date (including past dates) */}
+        {createDayOpen && (() => {
+          const existingDayDates = new Set(dayNotes.map(n => n.date).filter(Boolean));
+          const recentMissing: string[] = [];
+          let cursor = getPreviousDay(today);
+          for (let i = 0; i < 7 && recentMissing.length < 4; i++) {
+            if (!existingDayDates.has(cursor)) recentMissing.push(cursor);
+            cursor = getPreviousDay(cursor);
+          }
+          const openForDate = (targetDate: string) => {
+            if (!targetDate) return;
+            openStickyBoard(targetDate, `day-${targetDate}`);
+            if (!isPhone) {
+              updateSticky(`day-${targetDate}`, { x: 320 });
+            } else {
+              setStickyListPanelOpen(false);
+            }
+            setCreateDayOpen(false);
+          };
+          return (
+            <div className="mx-1.5 my-1 p-2 rounded-xl bg-amber-50/70 border border-amber-200/80 space-y-2 text-xs">
+              {recentMissing.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold text-amber-800/80">
+                    {t('journal:dateChange.recentMissingDays', 'Ngày gần đây chưa có phiếu:')}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {recentMissing.map(d => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => openForDate(d)}
+                        className="px-2 py-0.5 rounded-lg bg-white border border-amber-200 hover:bg-amber-100 text-amber-900 font-semibold text-[11px] cursor-pointer"
+                      >
+                        {d.slice(8, 10)}/{d.slice(5, 7)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={newDayDate}
+                  onChange={e => setNewDayDate(e.target.value)}
+                  className="flex-1 min-w-0 px-2 py-1 text-xs rounded-lg border border-amber-200 bg-white text-slate-800 outline-none focus:border-amber-400"
+                />
+                <button
+                  type="button"
+                  disabled={!newDayDate}
+                  onClick={() => openForDate(newDayDate)}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--taio-brand)] hover:bg-[var(--taio-brand-hover)] disabled:opacity-40 text-[var(--taio-on-brand)] font-bold text-[11px] cursor-pointer shrink-0"
+                >
+                  {t('journal:dateChange.openBtn', 'Mở')}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {filteredDayNotes.map(n => {
           const isTodayNote = n.date === today;

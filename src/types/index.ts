@@ -451,7 +451,9 @@ export interface DailyCardItem {
   end?: string;
   status: ItemStatus;
   carriedFromId?: string;
+  originalDate?: string; // "YYYY-MM-DD": ngày gốc đầu tiên trước khi bị dời (PRD v0.3.58)
   carryCount: number; // e.g. 0, 1, 2, 3
+  carryHistory?: Array<{ from: string; to: string; at: number }>; // Lịch sử dời ngày (PRD v0.3.58)
   origin: ItemOrigin;
   displacedItemId?: string;
   displacedItemTitle?: string;

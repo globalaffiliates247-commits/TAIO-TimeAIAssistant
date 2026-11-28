@@ -271,6 +271,7 @@ interface AppContextType {
   removeDailyCardItem: (id: string) => void;
   toggleDailyCardItem: (id: string) => void;
   carryOverItem: (id: string, action: 'tomorrow' | 'today' | 'leave' | 'drop', reason?: string) => void;
+  moveDailyCardItemsToDate: (ids: string[], targetDate: string, options?: { silent?: boolean }) => void;
 
   // PRD v0.3.45 Part A & E: Scheduled Events
   scheduledEvents: ScheduledEvent[];
@@ -1477,13 +1478,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? { ...(it.extra || {}), ...patch.extra }
           : it.extra;
         const merged: DailyCardItem = { ...it, ...patch, extra: mergedExtra, updatedAt: Date.now() };
-        // PRD v0.3.36 Part A4: Việc xong phải luôn có end
+        // PRD v0.3.36 Part A4 & v0.3.58 Part A3: Việc xong phải luôn có end; không dùng đồng hồ hôm nay cho việc ngày khác
         if (merged.status === 'done' && merged.start && !merged.end) {
           const startM = timeToMinutes(merged.start);
           const estM = (typeof merged.extra?.estimateMins === 'number' ? merged.extra.estimateMins : 30);
           const frameEndM = startM + estM;
+          const isItemToday = !merged.date || merged.date === getDeviceCalendarDate();
           const nowM = getDeviceTimeMinutes();
-          const resolvedEndM = (nowM >= startM && nowM <= frameEndM) ? nowM : frameEndM;
+          const resolvedEndM = (isItemToday && nowM >= startM && nowM <= frameEndM) ? nowM : frameEndM;
           merged.end = minutesToTime(resolvedEndM % 1440);
         }
         return merged;
@@ -1508,13 +1510,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (item.id === id) {
           const nextStatus: ItemStatus = item.status === 'done' ? 'open' : 'done';
           const updated: DailyCardItem = { ...item, status: nextStatus, updatedAt: Date.now() };
-          // PRD v0.3.36 Part A4: Việc xong phải luôn có end
+          // PRD v0.3.36 Part A4 & v0.3.58 Part A3: Việc xong phải luôn có end; không dùng đồng hồ hôm nay cho việc ngày khác
           if (nextStatus === 'done' && updated.start && !updated.end) {
             const startM = timeToMinutes(updated.start);
             const estM = (typeof updated.extra?.estimateMins === 'number' ? updated.extra.estimateMins : 30);
             const frameEndM = startM + estM;
+            const isItemToday = !updated.date || updated.date === getDeviceCalendarDate();
             const nowM = getDeviceTimeMinutes();
-            const resolvedEndM = (nowM >= startM && nowM <= frameEndM) ? nowM : frameEndM;
+            const resolvedEndM = (isItemToday && nowM >= startM && nowM <= frameEndM) ? nowM : frameEndM;
             updated.end = minutesToTime(resolvedEndM % 1440);
           }
           return updated;
@@ -1526,33 +1529,137 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const carryOverItem = (id: string, action: 'tomorrow' | 'today' | 'leave' | 'drop', reason?: string) => {
+  const dailyCardItemsRef = useRef(dailyCardItems);
+  dailyCardItemsRef.current = dailyCardItems;
+
+  const formatShortDateLabel = (dateStr: string) => {
+    const [, m, d] = dateStr.split('-');
+    return `${d}/${m}`;
+  };
+
+  const moveDailyCardItemsToDate = useCallback((ids: string[], targetDate: string, options?: { silent?: boolean }) => {
+    if (!ids.length || !targetDate) return;
+    const idSet = new Set(ids);
+    const currentItems = dailyCardItemsRef.current;
+    const snapshots = currentItems
+      .filter(it => idSet.has(it.id) && it.date !== targetDate)
+      .map(it => ({
+        id: it.id,
+        date: it.date,
+        status: it.status,
+        carryCount: it.carryCount,
+        carriedFromId: it.carriedFromId,
+        originalDate: it.originalDate,
+        carryHistory: it.carryHistory,
+        updatedAt: it.updatedAt,
+      }));
+    if (snapshots.length === 0) return;
+
     const nowTs = Date.now();
     setDailyCardItems(prev => {
       const next = prev.map(item => {
+        if (!idSet.has(item.id) || item.date === targetDate) return item;
+        return {
+          ...item,
+          date: targetDate,
+          carryCount: (item.carryCount || 0) + 1,
+          carriedFromId: item.carriedFromId || item.id,
+          originalDate: item.originalDate || item.date,
+          carryHistory: [...(item.carryHistory || []), { from: item.date, to: targetDate, at: nowTs }],
+          updatedAt: nowTs,
+        };
+      });
+      saveDurableState('dailyCardItems', next, nowTs);
+      return next;
+    });
+
+    if (!options?.silent) {
+      const snapMap = new Map(snapshots.map(s => [s.id, s]));
+      const dateLabel = formatShortDateLabel(targetDate);
+      const firstTitle = currentItems.find(i => i.id === snapshots[0].id)?.text || '';
+      const msg = snapshots.length === 1
+        ? i18n.t('journal:dateChange.movedOneToast', {
+            title: firstTitle,
+            date: dateLabel,
+            defaultValue: `Đã chuyển "${firstTitle}" sang ${dateLabel}`,
+          })
+        : i18n.t('journal:dateChange.movedManyToast', {
+            count: snapshots.length,
+            date: dateLabel,
+            defaultValue: `Đã chuyển ${snapshots.length} việc sang ${dateLabel}`,
+          });
+
+      showToast(
+        msg,
+        () => {
+          const undoTs = Date.now();
+          setDailyCardItems(prev => {
+            const restored = prev.map(item => {
+              const snap = snapMap.get(item.id);
+              if (!snap) return item;
+              return {
+                ...item,
+                date: snap.date,
+                status: snap.status,
+                carryCount: snap.carryCount,
+                carriedFromId: snap.carriedFromId,
+                originalDate: snap.originalDate,
+                carryHistory: snap.carryHistory,
+                updatedAt: undoTs,
+              };
+            });
+            saveDurableState('dailyCardItems', restored, undoTs);
+            return restored;
+          });
+        },
+        'confirmation',
+        i18n.t('journal:dateChange.undo', 'Hoàn tác')
+      );
+    }
+  }, []);
+
+  const carryOverItem = (id: string, action: 'tomorrow' | 'today' | 'leave' | 'drop', reason?: string) => {
+    const nowTs = Date.now();
+    const prevItem = dailyCardItemsRef.current.find(it => it.id === id);
+    if (!prevItem) return;
+
+    const prevSnap = {
+      date: prevItem.date,
+      status: prevItem.status,
+      carryCount: prevItem.carryCount,
+      carriedFromId: prevItem.carriedFromId,
+      originalDate: prevItem.originalDate,
+      carryHistory: prevItem.carryHistory,
+      dropReason: prevItem.dropReason,
+    };
+
+    let targetDateForToast: string | null = null;
+    if (action === 'today') {
+      targetDateForToast = getDeviceCalendarDate();
+    } else if (action === 'tomorrow') {
+      const [y, m, d] = prevItem.date.split('-').map(Number);
+      const nextD = new Date(y, (m || 1) - 1, (d || 1) + 1);
+      targetDateForToast = getDeviceCalendarDate(nextD);
+    }
+
+    setDailyCardItems(prev => {
+      const next = prev.map(item => {
         if (item.id === id) {
-          if (action === 'today') {
-            const todayStr = getDeviceCalendarDate();
+          if (action === 'today' || action === 'tomorrow') {
+            const targetDate = targetDateForToast!;
             return {
               ...item,
-              date: todayStr,
-              status: 'open' as const,
+              date: targetDate,
               carryCount: (item.carryCount || 0) + 1,
-            };
-          } else if (action === 'tomorrow') {
-            const [y, m, d] = item.date.split('-').map(Number);
-            const nextD = new Date(y, (m || 1) - 1, (d || 1) + 1);
-            const tomorrowStr = getDeviceCalendarDate(nextD);
-            return {
-              ...item,
-              date: tomorrowStr,
-              status: 'open' as const,
-              carryCount: (item.carryCount || 0) + 1,
+              carriedFromId: item.carriedFromId || item.id,
+              originalDate: item.originalDate || item.date,
+              carryHistory: [...(item.carryHistory || []), { from: item.date, to: targetDate, at: nowTs }],
+              updatedAt: nowTs,
             };
           } else if (action === 'leave') {
-            return { ...item, status: 'left' as const };
+            return { ...item, status: 'left' as const, updatedAt: nowTs };
           } else if (action === 'drop') {
-            return { ...item, status: 'dropped' as const, dropReason: reason || 'Bỏ qua cuối ngày' };
+            return { ...item, status: 'dropped' as const, dropReason: reason || 'Bỏ qua cuối ngày', updatedAt: nowTs };
           }
         }
         return item;
@@ -1560,6 +1667,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       saveDurableState('dailyCardItems', next, nowTs);
       return next;
     });
+
+    if (targetDateForToast) {
+      const dateLabel = formatShortDateLabel(targetDateForToast);
+      const msg = i18n.t('journal:dateChange.carriedOneToast', {
+        title: prevItem.text,
+        date: dateLabel,
+        defaultValue: `Đã dời "${prevItem.text}" sang ${dateLabel}`,
+      });
+      showToast(
+        msg,
+        () => {
+          const undoTs = Date.now();
+          setDailyCardItems(prev => {
+            const restored = prev.map(item => {
+              if (item.id !== id) return item;
+              return {
+                ...item,
+                date: prevSnap.date,
+                status: prevSnap.status,
+                carryCount: prevSnap.carryCount,
+                carriedFromId: prevSnap.carriedFromId,
+                originalDate: prevSnap.originalDate,
+                carryHistory: prevSnap.carryHistory,
+                dropReason: prevSnap.dropReason,
+                updatedAt: undoTs,
+              };
+            });
+            saveDurableState('dailyCardItems', restored, undoTs);
+            return restored;
+          });
+        },
+        'confirmation',
+        i18n.t('journal:dateChange.undo', 'Hoàn tác')
+      );
+    }
   };
 
   const generateMarkdownSnapshot = (): string => {
@@ -4093,6 +4235,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updateDailyCardItem,
       removeDailyCardItem,
       carryOverItem,
+      moveDailyCardItemsToDate,
       scheduledEvents,
       addScheduledEvent,
       updateScheduledEvent,

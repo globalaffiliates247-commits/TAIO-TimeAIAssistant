@@ -4,6 +4,7 @@ import { useSyncExternalStore } from 'react';
 import type { StickyColor, StickyNote } from './stickyTypes';
 import { broadcastWindowBus, subscribeWindowBus, getActiveEditingId } from '../../../core/storage/windowBus.ts';
 import { mergeCollectionsByUpdatedAt } from '../../../core/storage/durableStorage.ts';
+import { getDeviceCalendarDate } from '../../../core/clock/index.ts';
 
 const KEY = 'taio_sticky_v1';
 const COUNT_KEY = 'taio_sticky_last_count_v1';
@@ -254,19 +255,56 @@ export function runDayStickyDeduplication(): { mergedNotes: number; mergedLines:
   return { mergedNotes, mergedLines };
 }
 
+/** PRD v0.3.58 Part C: Ensure day stickies exist for all dates that have tasks, without opening them */
+export function ensureDayStickiesForDates(dates: string[]): number {
+  load(false);
+  const existingDates = new Set(
+    state.notes
+      .filter(n => n.kind === 'day' && n.date && !n.deletedAt)
+      .map(n => n.date!)
+  );
+
+  const uniqueMissing = Array.from(new Set(dates))
+    .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && !existingDates.has(d));
+
+  if (uniqueMissing.length === 0) return 0;
+
+  const nowTs = Date.now();
+  const today = getDeviceCalendarDate();
+  const created: StickyNote[] = uniqueMissing.map(date => ({
+    id: `day-${date}`,
+    kind: 'day',
+    date,
+    title: date === today ? 'Hôm nay' : date,
+    color: 'yellow',
+    pinned: false,
+    collapsed: false,
+    open: false,
+    lastOpen: false,
+    x: 320,
+    y: 90,
+    lines: [],
+    updatedAt: nowTs,
+  }));
+
+  commit({ ...state, notes: [...state.notes, ...created] });
+  return created.length;
+}
+
 /** Opens the board and restores previous open sheets or makes sure today's day sheet exists. */
 export function openStickyBoard(today: string, focusId?: string, reopenPrevious = true) {
   load(true);
   runDayStickyDeduplication();
   let notes = state.notes;
   const deterministicId = `day-${today}`;
+  const currentToday = getDeviceCalendarDate();
   let day = notes.find(n => n.kind === 'day' && (n.id === deterministicId || n.date === today) && !n.deletedAt);
   if (!day) {
     day = {
       id: deterministicId,
       kind: 'day',
       date: today,
-      title: 'Hôm nay',
+      title: today === currentToday ? 'Hôm nay' : today,
       color: 'yellow',
       pinned: false,
       collapsed: false,

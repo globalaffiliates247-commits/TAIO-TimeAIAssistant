@@ -13,6 +13,7 @@ import {
   useStickyState,
   toggleHideAllStickyNotes,
   dismissCacheWipeWarning,
+  ensureDayStickiesForDates,
 } from '../model/stickyStore';
 import { StickySheet } from './StickySheet';
 import { StickyListPanel } from './StickyListPanel';
@@ -22,8 +23,19 @@ import { Z_LAYERS } from '@/styles/layers';
 
 export const StickyBoard: React.FC = () => {
   const { notes, boardOpen, activeId, isTemporarilyHidden, cacheWipedWarning } = useStickyState();
-  const { language } = useApp();
+  const { language, dailyCardItems } = useApp();
   const [isPhone, setIsPhone] = useState(false);
+
+  // PRD v0.3.58 Part C2: Auto-create day stickies for any date that has tasks but no sticky sheet yet
+  useEffect(() => {
+    if (!dailyCardItems || dailyCardItems.length === 0) return;
+    const datesWithTasks = dailyCardItems
+      .filter(it => it.date && it.status !== 'dropped')
+      .map(it => it.date);
+    if (datesWithTasks.length > 0) {
+      ensureDayStickiesForDates(datesWithTasks);
+    }
+  }, [dailyCardItems]);
 
   useEffect(() => {
     const f = () => setIsPhone(window.innerWidth < 768);

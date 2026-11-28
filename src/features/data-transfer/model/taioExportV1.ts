@@ -1169,7 +1169,9 @@ export function applyTaioImport(
         milestoneId: typeof jObj.milestoneId === 'string' ? jObj.milestoneId : undefined,
         milestoneName: typeof jObj.milestoneName === 'string' ? jObj.milestoneName : undefined,
         carriedFromId: typeof jObj.carriedFromId === 'string' ? jObj.carriedFromId : undefined,
+        originalDate: typeof jObj.originalDate === 'string' ? jObj.originalDate : undefined,
         carryCount: typeof jObj.carryCount === 'number' ? jObj.carryCount : 0,
+        carryHistory: Array.isArray(jObj.carryHistory) ? (jObj.carryHistory as any) : undefined,
         origin: (['planned', 'basket', 'unplanned_goal', 'unplanned_outside'].includes(jObj.origin as string)
           ? jObj.origin
           : 'planned') as ItemOrigin,
@@ -1422,7 +1424,9 @@ export function buildTaioExportV1(state: AppImportableState): TaioExportV1 {
     milestoneId: item.milestoneId || null,
     milestoneName: item.milestoneName || null,
     carriedFromId: item.carriedFromId || null,
+    originalDate: item.originalDate || null,
     carryCount: item.carryCount || 0,
+    carryHistory: item.carryHistory || null,
     origin: item.origin || 'planned',
     note: item.note || null,
     nextStep: item.nextStep || null,

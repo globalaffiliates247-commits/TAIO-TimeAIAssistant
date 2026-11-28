@@ -18,11 +18,13 @@ import { GoalPicker, findHighConfidenceGoalSuggestion } from '@/features/goals';
 import { recordTombstone, removeTombstone } from '@/features/data-transfer/model/tombstones';
 import { useT } from '@/i18n/useT';
 import { useRowSelection } from './useRowSelection';
+import { DateChangePopover } from './DateChangePopover';
+import { openStickyBoard, ensureDayStickiesForDates } from '../model/stickyStore';
 import { updateScheduleEntry } from '@/features/tasks';
 import { getPreviousDay } from '@/features/dayclose';
 import { TemplateScheduleModal } from '@/features/schedule-template';
 import { SwipeEntryCard } from '@/features/swipe';
-import { Clock, Trash2, Copy, Calendar, X, RotateCw, Play, Square, AlertTriangle, ArrowRight, CornerDownRight, ChevronRight, Plus, Check, GripVertical } from 'lucide-react';
+import { Clock, Trash2, Copy, Calendar, X, RotateCw, Play, Square, AlertTriangle, ArrowRight, CornerDownRight, ChevronRight, ChevronDown, Plus, Check, GripVertical, MoreHorizontal, History } from 'lucide-react';
 import { expandOccurrences, EventOccurrence } from '@/domain/events';
 import { defaultLunarProvider } from '@/domain/lunar';
 import { fetchIOSCalendarOccurrences, EventDetailModal } from '@/features/events';
@@ -35,7 +37,8 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     addDailyCardItem, 
     updateDailyCardItem, 
     removeDailyCardItem, 
-    toggleDailyCardItem, 
+    toggleDailyCardItem,
+    moveDailyCardItemsToDate,
     goals,
     scheduleBlocks,
     setBlocks,
@@ -261,7 +264,10 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
   }, [timed, rawDayItems]);
 
   const flex = rawDayItems.filter(i => !i.start).reverse(); // oldest first, in the order they were written
-  const leftover = dailyCardItems.filter(i => i.date < day && i.status === 'open');
+  // PRD v0.3.58 Part C3: Đếm đủ trạng thái open, left, in_progress
+  const leftover = dailyCardItems.filter(
+    i => i.date < day && (i.status === 'open' || i.status === 'left' || i.status === 'in_progress')
+  );
   const gaps = findGaps(timed, nowMins);
   const gapAfter = new Map(gaps.map(g => [g.afterId, g]));
   const boundIds = new Set(gaps.map(g => timed.find(t => t.start === g.end)?.id));
@@ -276,8 +282,17 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
   const [editText, setEditText] = useState('');
   const [pickerItemId, setPickerItemId] = useState<string | null>(null);
   const [overlapTargetId, setOverlapTargetId] = useState<string | null>(null);
+  const [rowMenuItemId, setRowMenuItemId] = useState<string | null>(null);
+  const [dateChangeItemId, setDateChangeItemId] = useState<string | null>(null);
+  const [batchDateChangeOpen, setBatchDateChangeOpen] = useState<boolean>(false);
+  const [leftoverExpanded, setLeftoverExpanded] = useState<boolean>(false);
   const [hashFilter, setHashFilter] = useState<string>('');
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const handleChangeDateForIds = (ids: string[], targetDate: string) => {
+    moveDailyCardItemsToDate(ids, targetDate);
+    ensureDayStickiesForDates([targetDate]);
+  };
 
   // PRD v0.3.37 Part D: Drag & Drop state
   const [hoveredHandleItemId, setHoveredHandleItemId] = useState<string | null>(null);
@@ -1287,6 +1302,121 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     }
   };
 
+  const renderRowActionsMenu = (it: DailyCardItem & { isTemplateBlock?: boolean }, hoverGroupClass: string) => {
+    if (it.isTemplateBlock) return null;
+    const isMenuOpen = rowMenuItemId === it.id;
+    const isDatePickerOpen = dateChangeItemId === it.id;
+    const hasCarryInfo = (it.carryCount || 0) > 0 || !!it.originalDate || (it.carryHistory && it.carryHistory.length > 0);
+    const fmtFull = (d: string) => {
+      const p = d.split('-');
+      return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : d;
+    };
+    const fmtShort = (d: string) => {
+      const p = d.split('-');
+      return p.length === 3 ? `${p[2]}/${p[1]}` : d;
+    };
+
+    return (
+      <div className="relative flex items-center gap-1 shrink-0">
+        {hasCarryInfo && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setDateChangeItemId(null);
+              setRowMenuItemId(isMenuOpen ? null : it.id);
+            }}
+            title={`${t('journal:dateChange.originalDate', 'Ngày gốc:')} ${fmtFull(it.originalDate || it.date)} · ${t('journal:dateChange.movedTimes', { count: it.carryCount || 1, defaultValue: `Đã dời ${it.carryCount || 1} lần` })}`}
+            className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100/80 text-amber-800 hover:bg-amber-200/80 cursor-pointer transition-colors"
+          >
+            ↻{it.carryCount || 1}
+          </button>
+        )}
+
+        <button
+          type="button"
+          title={t('journal:dateChange.moreActions', 'Thao tác khác (Đổi ngày, chi tiết)')}
+          onClick={(e) => {
+            e.stopPropagation();
+            setDateChangeItemId(null);
+            setRowMenuItemId(isMenuOpen ? null : it.id);
+          }}
+          className={`p-1 rounded-md hover:bg-black/10 text-slate-500 hover:text-slate-800 transition-all cursor-pointer ${
+            isMenuOpen || isDatePickerOpen || selectedIds.has(it.id)
+              ? 'opacity-100'
+              : `opacity-70 sm:opacity-0 ${hoverGroupClass}:opacity-100`
+          }`}
+        >
+          <MoreHorizontal className="w-3.5 h-3.5" />
+        </button>
+
+        {isMenuOpen && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="absolute right-0 top-7 z-50 bg-white border border-slate-200 shadow-xl rounded-xl p-1.5 min-w-[180px] text-xs text-slate-800 space-y-1"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setRowMenuItemId(null);
+                setDateChangeItemId(it.id);
+              }}
+              className="w-full text-left px-2.5 py-1.5 hover:bg-slate-100 rounded-lg font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <Calendar className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span>{t('journal:dateChange.changeDate', 'Đổi ngày')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRowMenuItemId(null);
+                setExpandedSubTaskIds(prev => new Set(prev).add(it.id));
+                setSubTaskInputOpenId(it.id);
+                setAutoFocusSubTaskId(it.id);
+              }}
+              className="w-full text-left px-2.5 py-1.5 hover:bg-slate-100 rounded-lg font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span>{t('journal:dateChange.addSubtask', 'Thêm việc con')}</span>
+            </button>
+            {hasCarryInfo && (
+              <div className="mt-1 pt-1.5 px-2.5 pb-1 border-t border-slate-100 text-[11px] text-slate-600 space-y-0.5">
+                <div className="font-semibold text-slate-700 flex items-center gap-1">
+                  <History className="w-3 h-3 text-amber-600" />
+                  <span>{t('journal:dateChange.dateHistory', 'Lịch sử dời ngày')}</span>
+                </div>
+                <div>
+                  {t('journal:dateChange.originalDate', 'Ngày gốc:')} <span className="font-semibold text-slate-800">{fmtFull(it.originalDate || it.date)}</span>
+                </div>
+                <div>
+                  {t('journal:dateChange.movedTimes', { count: it.carryCount || 1, defaultValue: `Đã dời ${it.carryCount || 1} lần` })}
+                </div>
+                {it.carryHistory && it.carryHistory.length > 0 && (
+                  <div className="text-[10px] text-slate-400 space-y-0.5 pt-0.5">
+                    {it.carryHistory.slice(-3).map((h, idx) => (
+                      <div key={idx}>{fmtShort(h.from)} → {fmtShort(h.to)}</div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {isDatePickerOpen && (
+          <DateChangePopover
+            currentDate={it.date}
+            language={language}
+            onSelectDate={(targetDate) => handleChangeDateForIds([it.id], targetDate)}
+            onClose={() => setDateChangeItemId(null)}
+            className="absolute right-0 top-7"
+          />
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="flex flex-col gap-2 text-[15px] leading-snug" style={{ color: c.ink }}>
       {/* PRD FIX v0.3.28 C1: LiveClockStrip at top of DaySheet */}
@@ -1340,31 +1470,84 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
         </button>
       </div>
 
-      {/* Part A2 #4: Leftover tasks wording */}
+      {/* Part A2 #4 & v0.3.58 Part C3-C4: Leftover tasks banner with expandable list */}
       {leftover.length > 0 && (() => {
         const yesterday = getPreviousDay(day);
         const onlyYesterday = leftover.every(i => i.date === yesterday);
         const label = onlyYesterday
-          ? `Còn ${leftover.length} việc từ hôm qua đang chờ bạn`
-          : `Còn ${leftover.length} việc từ những ngày trước đang chờ bạn`;
+          ? t('journal:dateChange.leftoverYesterday', { count: leftover.length, defaultValue: `Còn ${leftover.length} việc từ hôm qua đang chờ bạn` })
+          : t('journal:dateChange.leftoverPrevious', { count: leftover.length, defaultValue: `Còn ${leftover.length} việc từ những ngày trước đang chờ bạn` });
+        const fmtShort = (d: string) => {
+          const parts = d.split('-');
+          return parts.length === 3 ? `${parts[2]}/${parts[1]}` : d;
+        };
         return (
-          <div className="flex items-center gap-2 text-xs py-1" style={{ color: c.muted }}>
-            <span className="flex-1 font-medium">{label}</span>
-            <button
-              className="underline underline-offset-2 font-semibold cursor-pointer"
-              style={{ color: c.ink }}
-              onClick={() => leftover.forEach(i => updateDailyCardItem(i.id, { date: day, carryCount: (i.carryCount || 0) + 1, carriedFromId: i.carriedFromId || i.id }))}
-            >
-              Làm tiếp hôm nay
-            </button>
-            <span>·</span>
-            <button
-              className="underline underline-offset-2 font-semibold cursor-pointer"
-              style={{ color: c.ink }}
-              onClick={() => setCloseDayModalOpen(true)}
-            >
-              Xem lại
-            </button>
+          <div className="py-1 space-y-1.5">
+            <div className="flex items-center gap-2 text-xs" style={{ color: c.muted }}>
+              <button
+                type="button"
+                onClick={() => setLeftoverExpanded(v => !v)}
+                className="flex-1 flex items-center gap-1 text-left font-medium hover:underline cursor-pointer"
+                style={{ color: c.muted }}
+              >
+                {leftoverExpanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
+                <span>{label}</span>
+              </button>
+              <button
+                type="button"
+                className="underline underline-offset-2 font-semibold cursor-pointer shrink-0"
+                style={{ color: c.ink }}
+                onClick={() => handleChangeDateForIds(leftover.map(i => i.id), day)}
+              >
+                {t('journal:dateChange.moveToToday', 'Làm tiếp hôm nay')}
+              </button>
+              <span>·</span>
+              <button
+                type="button"
+                className="underline underline-offset-2 font-semibold cursor-pointer shrink-0"
+                style={{ color: c.ink }}
+                onClick={() => setCloseDayModalOpen(true)}
+              >
+                {t('journal:dateChange.review', 'Xem lại')}
+              </button>
+            </div>
+            {leftoverExpanded && (
+              <div className="rounded-xl border border-black/10 bg-white/60 p-2 space-y-1 text-xs max-h-44 overflow-y-auto">
+                {leftover.map(item => (
+                  <div key={item.id} className="flex items-center justify-between gap-2 py-0.5 px-1 rounded hover:bg-black/5">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <span className="truncate font-medium" style={{ color: c.ink }}>{item.text}</span>
+                      {item.status === 'left' && (
+                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 shrink-0">
+                          {t('journal:dateChange.statusLeft', 'Để lại')}
+                        </span>
+                      )}
+                      {item.status === 'in_progress' && (
+                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-blue-100 text-blue-800 shrink-0">
+                          {t('journal:dateChange.statusInProgress', 'Đang làm')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[10.5px]" style={{ color: c.muted }}>
+                        {fmtShort(item.originalDate || item.date)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          ensureDayStickiesForDates([item.date]);
+                          openStickyBoard(item.date, `day-${item.date}`);
+                        }}
+                        className="text-[10.5px] font-semibold underline underline-offset-2 cursor-pointer"
+                        style={{ color: c.ink }}
+                      >
+                        {t('journal:dateChange.openSheet', 'Mở phiếu')}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         );
       })()}
@@ -1709,6 +1892,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                   </button>
                 </div>
               )}
+              {renderRowActionsMenu(it, 'group-hover/row')}
             </div>
 
             {/* PRD v0.3.35 Part D & v0.3.37 Part F: SubTask list for timed item */}
@@ -2014,6 +2198,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                   {fmtDuration(est)}
                 </span>
               )}
+              {renderRowActionsMenu(it, 'group-hover/flex')}
             </div>
 
             {/* PRD v0.3.35 Part D & v0.3.37 Part F: SubTask list for flex item */}
@@ -2061,8 +2246,12 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
       />
 
       <div className="mt-2 pt-2 flex items-center justify-between text-[11.5px]" style={{ borderTop: `1px solid ${c.line}`, color: c.muted }}>
-        <span>Tự lưu · {items.length} việc hôm nay</span>
-        <span>Còn trống: {fmtDuration(freeTotal)}</span>
+        <span>
+          {isToday
+            ? t('journal:dateChange.autoSavedToday', { count: items.length, defaultValue: `Tự lưu · ${items.length} việc hôm nay` })
+            : t('journal:dateChange.autoSavedDate', { count: items.length, date: `${day.slice(8, 10)}/${day.slice(5, 7)}`, defaultValue: `Tự lưu · ${items.length} việc (${day.slice(8, 10)}/${day.slice(5, 7)})` })}
+        </span>
+        <span>{t('journal:dateChange.freeTime', 'Còn trống:')} {fmtDuration(freeTotal)}</span>
       </div>
 
       {/* 5-second Undo Toast (PRD FIX v0.3.32 C3 #3) */}
@@ -2135,14 +2324,30 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
               <Copy className="w-3.5 h-3.5" />
               <span>Chép</span>
             </button>
-            <button
-              type="button"
-              onClick={handleCarrySelectedToTomorrow}
-              className="px-2.5 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-medium text-xs flex items-center gap-1 transition-colors"
-            >
-              <Calendar className="w-3.5 h-3.5" />
-              <span>Để mai</span>
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setBatchDateChangeOpen(v => !v)}
+                className="px-2.5 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-medium text-xs flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                <span>{t('journal:dateChange.changeDate', 'Đổi ngày')}</span>
+              </button>
+              {batchDateChangeOpen && (
+                <DateChangePopover
+                  currentDate={day}
+                  language={language}
+                  title={t('journal:dateChange.changeDateBatch', { count: selectedIds.size, defaultValue: `Đổi ngày ${selectedIds.size} việc` })}
+                  onSelectDate={(targetDate) => {
+                    handleChangeDateForIds(Array.from(selectedIds), targetDate);
+                    clearSelection();
+                    setBatchDateChangeOpen(false);
+                  }}
+                  onClose={() => setBatchDateChangeOpen(false)}
+                  className="absolute right-0 bottom-full mb-2"
+                />
+              )}
+            </div>
             <button
               type="button"
               onClick={clearSelection}

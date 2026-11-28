@@ -89,17 +89,30 @@ export function updateScheduleEntry(
           const startM = timeToMinutes(curStart);
           const estM = (typeof existing?.extra?.estimateMins === 'number' ? existing.extra.estimateMins : 30);
           const frameEndM = startM + estM;
+          const itemDate = cardPatch.date || existing?.date;
+          const isItemToday = !itemDate || itemDate === getDeviceCalendarDate();
           const nowM = getDeviceTimeMinutes();
-          const resolvedEndM = (nowM >= startM && nowM <= frameEndM) ? nowM : frameEndM;
+          const resolvedEndM = (isItemToday && nowM >= startM && nowM <= frameEndM) ? nowM : frameEndM;
           cardPatch.end = minutesToTime(resolvedEndM % 1440);
         }
       } else if (patch.status === 'dropped') {
         cardPatch.status = 'dropped';
       } else if (patch.status === 'partly_done') {
         cardPatch.status = 'left';
-        // When stopped or partly done, close end time to now (or patch.endTime) so it no longer runs in the schedule window
-        const nowM = getDeviceTimeMinutes();
-        cardPatch.end = patch.endTime || minutesToTime(nowM % 1440);
+        // When stopped or partly done, close end time to now (if today) or patch.endTime / frame end
+        const existing = ctx.dailyCardItems?.find(it => it.id === id);
+        const itemDate = cardPatch.date || existing?.date;
+        const isItemToday = !itemDate || itemDate === getDeviceCalendarDate();
+        if (patch.endTime) {
+          cardPatch.end = patch.endTime;
+        } else if (!isItemToday && (patch.startTime || cardPatch.start || existing?.start)) {
+          const curStart = patch.startTime || cardPatch.start || existing?.start || '09:00';
+          const estM = (typeof existing?.extra?.estimateMins === 'number' ? existing.extra.estimateMins : 30);
+          cardPatch.end = minutesToTime((timeToMinutes(curStart) + estM) % 1440);
+        } else {
+          const nowM = getDeviceTimeMinutes();
+          cardPatch.end = minutesToTime(nowM % 1440);
+        }
       } else if (patch.status === 'in_progress') {
         cardPatch.status = 'in_progress';
       } else {
