@@ -30,24 +30,27 @@ jobs:
         run: |
           npm run sync:ios
 
-      - name: Build Xcode Archive
+      - name: Compile iOS App
         working-directory: ios/App
         run: |
-          xcodebuild archive \
+          xcodebuild build \
             -workspace App.xcworkspace \
             -scheme App \
             -configuration Release \
+            -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -archivePath build/TAIOTime.xcarchive \
-            CODE_SIGNING_ALLOWED=NO \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGNING_ALLOWED=NO
 
       - name: Package IPA
         working-directory: ios/App
         run: |
           mkdir -p build/Payload
-          cp -r build/TAIOTime.xcarchive/Products/Applications/App.app build/Payload/
+          APP_PATH=$(find build/DerivedData -name "App.app" -type d | head -n 1)
+          echo "Found built App at: $APP_PATH"
+          cp -r "$APP_PATH" build/Payload/
           cd build
           zip -r -q TAIOTime.ipa Payload
           ls -lh TAIOTime.ipa
