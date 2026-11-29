@@ -12,10 +12,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Install dependencies
@@ -25,6 +25,8 @@ jobs:
         run: xcodebuild -version
 
       - name: Build Web App & Sync Capacitor
+        env:
+          NODE_OPTIONS: "--max-old-space-size=4096"
         run: |
           npm run sync:ios
 
