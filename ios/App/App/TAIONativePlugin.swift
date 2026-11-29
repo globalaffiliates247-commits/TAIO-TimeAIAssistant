@@ -27,6 +27,8 @@ public class TAIONativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDel
         CAPPluginMethod(name: "scheduleNotification", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "registerGeofence", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeGeofence", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "requestGeofencePermission", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getCurrentPosition", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openDeviceTimer", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openAppSettings", returnType: CAPPluginReturnPromise),
         // B32 alarms (TAIONativePlugin+Alarm.swift)
@@ -53,6 +55,8 @@ public class TAIONativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDel
     private var db: OpaquePointer?
     private let dbQueue = DispatchQueue(label: "club.taio.timeapp.sqlite", qos: .userInitiated)
     private var locationManager: CLLocationManager?
+    private var pendingLocationCall: CAPPluginCall?
+    private var pendingPermissionCall: CAPPluginCall?
 
     public override func load() {
         super.load()
@@ -494,28 +498,112 @@ public class TAIONativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDel
         }
     }
 
-    // MARK: - CoreLocation Geofencing (E4 & B30)
+    // MARK: - CoreLocation Geofencing (E4, B30 & v0.3.59 Part A)
+
+    @objc func requestGeofencePermission(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard let mgr = self.locationManager else {
+                call.resolve(["granted": false, "status": "unavailable"])
+                return
+            }
+            let status: CLAuthorizationStatus
+            if #available(iOS 14.0, *) {
+                status = mgr.authorizationStatus
+            } else {
+                status = CLLocationManager.authorizationStatus()
+            }
+            if status == .notDetermined {
+                self.pendingPermissionCall = call
+                mgr.requestAlwaysAuthorization()
+                return
+            }
+            if status == .authorizedWhenInUse {
+                self.pendingPermissionCall = call
+                mgr.requestAlwaysAuthorization()
+                return
+            }
+            let granted = (status == .authorizedAlways)
+            call.resolve(["granted": granted, "status": "\(status.rawValue)"])
+        }
+    }
+
+    @objc func getCurrentPosition(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard let mgr = self.locationManager else {
+                call.reject("Location manager unavailable")
+                return
+            }
+            let status: CLAuthorizationStatus
+            if #available(iOS 14.0, *) {
+                status = mgr.authorizationStatus
+            } else {
+                status = CLLocationManager.authorizationStatus()
+            }
+            if status == .denied || status == .restricted {
+                call.reject("Location permission denied")
+                return
+            }
+            if status == .notDetermined {
+                mgr.requestWhenInUseAuthorization()
+            }
+            if let loc = mgr.location, abs(loc.timestamp.timeIntervalSinceNow) < 60 {
+                call.resolve([
+                    "latitude": loc.coordinate.latitude,
+                    "longitude": loc.coordinate.longitude,
+                    "accuracy": loc.horizontalAccuracy
+                ])
+                return
+            }
+            self.pendingLocationCall = call
+            mgr.requestLocation()
+        }
+    }
 
     @objc func registerGeofence(_ call: CAPPluginCall) {
-        let id = call.getString("id", "place-1")
+        let id = call.getString("id", "")
+        guard !id.isEmpty else {
+            call.reject("Missing place id")
+            return
+        }
+        guard let lat = call.getDouble("latitude"), let lng = call.getDouble("longitude") else {
+            call.reject("Missing latitude or longitude coordinates")
+            return
+        }
         let radius = max(100.0, call.getDouble("radiusMeters", 150.0))
-        let lat = call.getDouble("latitude", 10.7769)
-        let lng = call.getDouble("longitude", 106.7009)
 
         DispatchQueue.main.async {
             guard let mgr = self.locationManager else {
-                call.resolve(["ok": false])
+                call.resolve(["ok": false, "error": "location_manager_unavailable"])
                 return
             }
-            mgr.requestWhenInUseAuthorization()
+            let status: CLAuthorizationStatus
+            if #available(iOS 14.0, *) {
+                status = mgr.authorizationStatus
+            } else {
+                status = CLLocationManager.authorizationStatus()
+            }
+            if status == .denied || status == .restricted {
+                call.resolve(["ok": false, "error": "permission_denied"])
+                return
+            }
+            if status == .notDetermined || status == .authorizedWhenInUse {
+                mgr.requestAlwaysAuthorization()
+            }
+            let alreadyMonitored = mgr.monitoredRegions.contains(where: { $0.identifier == id })
+            if !alreadyMonitored && mgr.monitoredRegions.count >= 20 {
+                call.reject("Maximum of 20 geofence regions reached on iOS")
+                return
+            }
             if CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self) {
                 let center = CLLocationCoordinate2D(latitude: lat, longitude: lng)
                 let region = CLCircularRegion(center: center, radius: min(radius, mgr.maximumRegionMonitoringDistance), identifier: id)
                 region.notifyOnEntry = true
                 region.notifyOnExit = true
                 mgr.startMonitoring(for: region)
+                call.resolve(["ok": true, "native": true, "regionId": id])
+            } else {
+                call.resolve(["ok": false, "error": "monitoring_unavailable"])
             }
-            call.resolve(["ok": true, "native": true, "regionId": id])
         }
     }
 
@@ -528,6 +616,58 @@ public class TAIONativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDel
                 }
             }
             call.resolve(["ok": true])
+        }
+    }
+
+    public func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
+        if let circular = region as? CLCircularRegion {
+            self.notifyListeners("geofenceEvent", data: [
+                "placeId": circular.identifier,
+                "event": "arrive"
+            ])
+        }
+    }
+
+    public func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
+        if let circular = region as? CLCircularRegion {
+            self.notifyListeners("geofenceEvent", data: [
+                "placeId": circular.identifier,
+                "event": "leave"
+            ])
+        }
+    }
+
+    public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        if let call = self.pendingLocationCall, let loc = locations.last {
+            self.pendingLocationCall = nil
+            call.resolve([
+                "latitude": loc.coordinate.latitude,
+                "longitude": loc.coordinate.longitude,
+                "accuracy": loc.horizontalAccuracy
+            ])
+        }
+    }
+
+    public func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        if let call = self.pendingLocationCall {
+            self.pendingLocationCall = nil
+            call.reject("Failed to get location: \(error.localizedDescription)")
+        }
+    }
+
+    public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if let call = self.pendingPermissionCall {
+            let status: CLAuthorizationStatus
+            if #available(iOS 14.0, *) {
+                status = manager.authorizationStatus
+            } else {
+                status = CLLocationManager.authorizationStatus()
+            }
+            if status != .notDetermined {
+                self.pendingPermissionCall = nil
+                let granted = (status == .authorizedAlways)
+                call.resolve(["granted": granted, "status": "\(status.rawValue)"])
+            }
         }
     }
 

@@ -21,8 +21,9 @@ import {
   Coffee,
   AlertCircle
 } from 'lucide-react';
-import { InterruptionActivityCategory, ItemOrigin, SavedPlace } from '../types';
+import { InterruptionActivityCategory, ItemOrigin } from '../types';
 import { getDeviceCalendarDate } from '@/core/clock';
+import { isGeofenceSupportedPlatform, PlacesTabContent } from '@/features/geofence';
 
 export const ActiveCaptureModal: React.FC = () => {
   const { 
@@ -34,12 +35,16 @@ export const ActiveCaptureModal: React.FC = () => {
     ignorePassiveSuggestion,
     backfillTime,
     savePlace,
+    deletePlace,
     togglePlaceLocation,
+    showToast,
     goals,
     blocks,
     palette,
     isNativePlatform
   } = useApp();
+
+  const isIPhone = isNativePlatform && isGeofenceSupportedPlatform();
 
   const isCool = palette === 'cool' || palette === 'bright-blue' || palette === 'calm-blue';
 
@@ -144,7 +149,7 @@ export const ActiveCaptureModal: React.FC = () => {
               <span className={`w-2 h-2 rounded-full inline-block ${isCool ? 'bg-blue-600' : 'bg-[var(--taio-brand)]'}`} />
             )}
           </button>
-          {isNativePlatform && (
+          {isIPhone && (
             <button
               onClick={() => setActiveTab('places')}
               className={`pb-2.5 px-3 font-bold border-b-2 flex items-center gap-1.5 transition-all ${
@@ -412,72 +417,16 @@ export const ActiveCaptureModal: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 3: ĐỊA ĐIỂM GEOFENCE (PLACES & IF-THEN RULES) */}
-          {activeTab === 'places' && (
-            <div className="space-y-4">
-              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 leading-relaxed flex items-start gap-2.5">
-                <MapPin className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                <div>
-                  <strong className="font-bold">Bảo mật tuyệt đối:</strong> Vị trí chỉ được xử lý cục bộ trên thiết bị (Local on-device). Bán kính tối thiểu 100m – 150m để tiết kiệm pin tối đa.
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                {savedPlaces.map(p => (
-                  <div
-                    key={p.id}
-                    className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-3"
-                  >
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="text-sm font-bold text-slate-900">{p.name}</h4>
-                          {p.isCurrentLocation && (
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold flex items-center gap-1">
-                              <Radio className="w-2.5 h-2.5 animate-pulse text-emerald-600" />
-                              Đang ở đây
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-slate-500 mt-0.5">{p.address} • Bán kính {p.radiusMeters}m</p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => togglePlaceLocation(p.id)}
-                        className={`px-3 py-1 rounded-lg text-xs font-semibold border transition-all ${
-                          p.isCurrentLocation
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                        }`}
-                      >
-                        {p.isCurrentLocation ? 'Rời vị trí' : 'Đánh dấu đang ở đây'}
-                      </button>
-                    </div>
-
-                    {/* If-then Rules */}
-                    <div className="space-y-1.5 pt-1 border-t border-slate-100">
-                      <span className="text-[11px] font-semibold text-slate-500">Quy tắc tự động If-Then:</span>
-                      {p.rules.map(r => (
-                        <div
-                          key={r.id}
-                          className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700"
-                        >
-                          <span className={`font-bold shrink-0 ${isCool ? 'text-blue-600' : 'text-[var(--taio-brand)]'}`}>
-                            Khi {r.trigger === 'arrive' ? 'ĐẾN' : 'RỜI'}:
-                          </span>
-                          <span className="flex-1 truncate font-medium">
-                            {r.actionType === 'remind_task' ? `Nhắc việc "${r.taskTitle}"` :
-                             r.actionType === 'auto_done' ? `Tự động xong "${r.taskTitle}"` :
-                             `Mở đoạn thời gian "${r.taskTitle}"`}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+          {/* TAB 3: ĐỊA ĐIỂM GEOFENCE (iPhone only, modularized in src/features/geofence) */}
+          {isIPhone && activeTab === 'places' && (
+            <PlacesTabContent
+              savedPlaces={savedPlaces}
+              isCool={isCool}
+              onSavePlace={savePlace}
+              onDeletePlace={deletePlace}
+              onToggleMonitoring={togglePlaceLocation}
+              onShowToast={showToast}
+            />
           )}
         </div>
       </div>

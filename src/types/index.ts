@@ -679,9 +679,14 @@ export interface SavedPlace {
   id: string;
   name: string;
   address?: string;
+  latitude?: number;
+  longitude?: number;
   radiusMeters: number; // min 100, default 150
+  isMonitoring?: boolean;
   isCurrentLocation?: boolean;
   rules: PlaceRule[];
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 export interface ClosedDayRecord {

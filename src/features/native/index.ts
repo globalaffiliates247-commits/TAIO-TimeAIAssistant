@@ -77,10 +77,16 @@ export interface TAIONativePluginInterface {
     id: string;
     name: string;
     radiusMeters: number;
-    latitude?: number;
-    longitude?: number;
-  }): Promise<{ ok: boolean; regionId?: string }>;
+    latitude: number;
+    longitude: number;
+  }): Promise<{ ok: boolean; regionId?: string; error?: string }>;
   removeGeofence(options: { id: string }): Promise<{ ok: boolean }>;
+  requestGeofencePermission(): Promise<{ granted: boolean; status: string }>;
+  getCurrentPosition(): Promise<{ latitude: number; longitude: number; accuracy?: number }>;
+  addListener(
+    eventName: 'geofenceEvent',
+    listenerFunc: (data: { placeId: string; event: 'arrive' | 'leave' }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
   openDeviceTimer(options: { minutes: number; title: string }): Promise<{ opened: boolean }>;
   // B32 block-start alarms (TAIONativePlugin+Alarm.swift); wrappers in ./alarmBridge.ts
   importAlarmSound(options: { name: string; dataBase64: string; startSeconds?: number }): Promise<{ ok: boolean; soundName?: string; seconds?: number; error?: string }>;

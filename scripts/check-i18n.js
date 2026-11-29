@@ -218,11 +218,31 @@ function scanTCalls(dir) {
 }
 scanTCalls(SRC_DIR);
 
+// PRD v0.3.59 Part B: Validate that all onboarding seed files match package.json version
+const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8'));
+const expectedSpecVersion = `v${pkgJson.version}`;
+const SEEDS_DIR = path.join(__dirname, '../src/features/onboarding/seeds');
+let seedsChecked = 0;
+if (fs.existsSync(SEEDS_DIR)) {
+  const seedFiles = fs.readdirSync(SEEDS_DIR).filter(f => f.endsWith('.json'));
+  for (const file of seedFiles) {
+    seedsChecked++;
+    try {
+      const seedData = JSON.parse(fs.readFileSync(path.join(SEEDS_DIR, file), 'utf8'));
+      if (seedData.specVersion !== expectedSpecVersion) {
+        errors.push(`[seeds/${file}] specVersion is "${seedData.specVersion}", expected "${expectedSpecVersion}" to match package.json.`);
+      }
+    } catch (err) {
+      errors.push(`[seeds/${file}] Failed to parse JSON: ${err.message}`);
+    }
+  }
+}
+
 if (errors.length > 0) {
   console.error(`\x1b[31m[check-i18n] FAILED with ${errors.length} error(s):\x1b[0m`);
   errors.forEach(e => console.error(`  - ${e}`));
   process.exit(1);
 } else {
-  console.log(`\x1b[32m[check-i18n] PASSED: All ${totalKeys + windowKeyCount} keys across domain and mini app windows match 100% with clean translations (hardcoded ternaries: ${hardcodedTernaryCount}/${HARDCODED_TERNARY_BASELINE}, t() calls checked: ${tCallsChecked}).\x1b[0m`);
+  console.log(`\x1b[32m[check-i18n] PASSED: All ${totalKeys + windowKeyCount} keys across domain and mini app windows match 100% with clean translations (hardcoded ternaries: ${hardcodedTernaryCount}/${HARDCODED_TERNARY_BASELINE}, t() calls checked: ${tCallsChecked}, seeds checked: ${seedsChecked}).\x1b[0m`);
   process.exit(0);
 }

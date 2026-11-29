@@ -20,6 +20,13 @@ import {
   TAIONative,
   scheduleNativeNotification
 } from '../features/native';
+import {
+  MAX_GEOFENCE_REGIONS,
+  registerPlaceRegion,
+  removePlaceRegion,
+  requestGeofencePermissionIfNeeded,
+  subscribeGeofenceEvents,
+} from '../features/geofence';
 import { logAppError } from '../core/errorLogger';
 import { computeGoalMetrics } from '../features/goals/goalMetrics';
 import { generateSuggestedMilestones } from '../features/goals/model/milestoneTemplates';
@@ -369,6 +376,7 @@ interface AppContextType {
   ignorePassiveSuggestion: (id: string) => void;
   backfillTime: (entry: Omit<BackfillEntry, 'id'>) => void;
   savePlace: (place: SavedPlace) => void;
+  deletePlace: (placeId: string) => void;
   togglePlaceLocation: (placeId: string) => void;
   
   // Active state
@@ -1229,9 +1237,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // v0.3.7 B30: Active Capture (Ghi bù & Địa điểm Geofence)
+  // v0.3.7 B30 & v0.3.59 Part A: Active Capture (no mock initial places)
   const [isActiveCaptureOpen, setIsActiveCaptureOpen] = useState<boolean>(false);
-  const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>(INITIAL_SAVED_PLACES);
+  const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>([]);
   const [passiveSuggestions, setPassiveSuggestions] = useState<PassiveTimeSuggestion[]>(() => {
     const localMotion = loadUnconfirmedMotionSuggestions();
     return [...localMotion, ...INITIAL_PASSIVE_SUGGESTIONS];
@@ -1379,34 +1387,152 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return [...prev, newPlace];
     });
-    setCelebrationMsg(`Đã lưu thiết lập địa điểm "${newPlace.name}"!`);
+    showToast(i18n.t('journal:geofence.savePlace', 'Đã lưu địa điểm') + `: ${newPlace.name}`);
   };
 
-  const togglePlaceLocation = (placeId: string) => {
-    const target = savedPlaces.find(p => p.id === placeId);
-    const willBeActive = target ? !target.isCurrentLocation : false;
-    setSavedPlaces(prev => prev.map(p => {
-      const isTarget = p.id === placeId;
-      return { ...p, isCurrentLocation: isTarget ? !p.isCurrentLocation : false };
-    }));
-    if (target) {
-      if (isNativePlatform) {
-        if (willBeActive) {
-          TAIONative.registerGeofence({
-            id: target.id,
-            name: target.name,
-            radiusMeters: target.radiusMeters,
-          }).catch(() => {});
-          setCelebrationMsg(`Đã bật giám sát địa điểm: Đang ở "${target.name}"! Các quy tắc If-Then tự động sẵn sàng.`);
-        } else {
-          TAIONative.removeGeofence({ id: target.id }).catch(() => {});
-          setCelebrationMsg(`Đã rời khỏi địa điểm "${target.name}".`);
-        }
-      } else {
-        setCelebrationMsg(`Đã cập nhật trạng thái vị trí: Đang ở "${target.name}"! Các quy tắc If-Then tự động sẵn sàng.`);
-      }
-    }
+  const deletePlace = (placeId: string) => {
+    recordTombstone(placeId);
+    removePlaceRegion(placeId).catch(() => {});
+    setSavedPlaces(prev => prev.filter(p => p.id !== placeId));
   };
+
+  const togglePlaceLocation = async (placeId: string) => {
+    const target = savedPlaces.find(p => p.id === placeId);
+    if (!target) return;
+
+    const willMonitor = !target.isMonitoring;
+    if (!willMonitor) {
+      await removePlaceRegion(target.id);
+      setSavedPlaces(prev =>
+        prev.map(p => (p.id === placeId ? { ...p, isMonitoring: false, isCurrentLocation: false } : p))
+      );
+      return;
+    }
+
+    if (typeof target.latitude !== 'number' || typeof target.longitude !== 'number') {
+      showToast(
+        i18n.t('journal:geofence.coordsMissing', 'Vui lòng nhập hoặc lấy toạ độ trước khi bật giám sát.'),
+        undefined,
+        'error'
+      );
+      return;
+    }
+
+    const activeCount = savedPlaces.filter(p => p.isMonitoring && p.id !== placeId).length;
+    if (activeCount >= MAX_GEOFENCE_REGIONS) {
+      showToast(
+        i18n.t('journal:geofence.maxRegionsError', 'iOS chỉ cho phép giám sát tối đa 20 vùng cùng lúc. Vui lòng tắt bớt một địa điểm khác.'),
+        undefined,
+        'error'
+      );
+      return;
+    }
+
+    const perm = await requestGeofencePermissionIfNeeded();
+    if (!perm.granted && perm.status !== 'notDetermined' && perm.status !== '0') {
+      showToast(
+        i18n.t('journal:geofence.permissionDenied', 'Quyền vị trí (Luôn cho phép) đã bị từ chối. Tính năng nhắc theo vị trí đã tắt êm; các phần khác của app vẫn hoạt động bình thường.'),
+        undefined,
+        'error'
+      );
+      return;
+    }
+
+    const res = await registerPlaceRegion(target);
+    if (!res.ok) {
+      const isLimit = res.error?.includes('20');
+      showToast(
+        isLimit
+          ? i18n.t('journal:geofence.maxRegionsError', 'iOS chỉ cho phép giám sát tối đa 20 vùng cùng lúc. Vui lòng tắt bớt một địa điểm khác.')
+          : (res.error || i18n.t('journal:geofence.permissionDenied', 'Không thể bật giám sát vị trí.')),
+        undefined,
+        'error'
+      );
+      return;
+    }
+
+    setSavedPlaces(prev =>
+      prev.map(p => (p.id === placeId ? { ...p, isMonitoring: true } : p))
+    );
+  };
+
+  const savedPlacesRef = useRef(savedPlaces);
+  savedPlacesRef.current = savedPlaces;
+
+  useEffect(() => {
+    const unsubscribe = subscribeGeofenceEvents(({ placeId, event }) => {
+      const place = savedPlacesRef.current.find(p => p.id === placeId);
+      if (!place) return;
+
+      setSavedPlaces(prev =>
+        prev.map(p => (p.id === placeId ? { ...p, isCurrentLocation: event === 'arrive' } : p))
+      );
+
+      const matchingRules = (place.rules || []).filter(r => r.trigger === event);
+      matchingRules.forEach(rule => {
+        if (rule.actionType === 'remind_task') {
+          const title = i18n.t('journal:geofence.remindTitle', { place: place.name, defaultValue: `Nhắc việc tại ${place.name}` });
+          scheduleNativeNotification({
+            id: `geofence-${place.id}-${rule.id}-${Date.now()}`,
+            title,
+            body: rule.taskTitle,
+            delaySeconds: 1,
+          }).catch(() => {});
+          showToast(`${title}: ${rule.taskTitle}`);
+        } else if (rule.actionType === 'time_segment') {
+          const todayStr = getDeviceCalendarDate();
+          const startStr = getDeviceTimeString();
+          addDailyCardItem({
+            text: rule.taskTitle,
+            start: startStr,
+            date: todayStr,
+            origin: 'interruption',
+            status: 'in_progress',
+            extra: { estimateMins: 30, geofencePlaceId: place.id, startedAt: Date.now() },
+          });
+          showToast(
+            i18n.t('journal:geofence.timeSegmentOpened', {
+              task: rule.taskTitle,
+              place: place.name,
+              defaultValue: `Đã mở đoạn ghi nhận thời gian "${rule.taskTitle}" tại ${place.name}.`,
+            })
+          );
+        } else if (rule.actionType === 'auto_done') {
+          const eventLabel = event === 'arrive'
+            ? i18n.t('journal:geofence.triggerArrive', 'đến')
+            : i18n.t('journal:geofence.triggerLeave', 'rời');
+          const confirmMsg = i18n.t('journal:geofence.confirmAutoDone', {
+            event: eventLabel,
+            place: place.name,
+            task: rule.taskTitle,
+            defaultValue: `Bạn vừa ${eventLabel} "${place.name}". Đánh dấu hoàn thành "${rule.taskTitle}"?`,
+          });
+          showToast(
+            confirmMsg,
+            () => {
+              const todayStr = getDeviceCalendarDate();
+              const match = dailyCardItemsRef.current.find(
+                it => it.date === todayStr && it.status !== 'done' && it.status !== 'dropped' && it.text.toLowerCase().includes(rule.taskTitle.toLowerCase())
+              );
+              if (match) {
+                updateDailyCardItem(match.id, { status: 'done' });
+              } else {
+                addDailyCardItem({
+                  text: rule.taskTitle,
+                  date: todayStr,
+                  origin: 'interruption',
+                  status: 'done',
+                });
+              }
+            },
+            'confirmation',
+            i18n.t('journal:geofence.confirmBtn', 'Xác nhận xong')
+          );
+        }
+      });
+    });
+    return unsubscribe;
+  }, []);
 
   // v0.3.0 / v0.23.0 B24: Data Export for AI Assistant State
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
@@ -3267,7 +3393,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setBacklogCards(savedBacklogCards.value);
       }
       if (savedPlacesRec?.value) {
-        setSavedPlaces(savedPlacesRec.value);
+        const cleanedPlaces = savedPlacesRec.value.filter(
+          p => !['place-1', 'place-2', 'place-3'].includes(p.id) || typeof p.latitude === 'number'
+        );
+        setSavedPlaces(cleanedPlaces);
       }
       if (savedProfileDetail?.value) {
         setUserProfileDetail(savedProfileDetail.value);
@@ -4301,6 +4430,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ignorePassiveSuggestion,
       backfillTime,
       savePlace,
+      deletePlace,
       togglePlaceLocation,
       alarmSettings,
       setAlarmSettings,
