@@ -69,3 +69,30 @@ Thư mục dự án: `/Users/abc/.gemini/antigravity/scratch/taio-time-app`
    - Thử bấm **"Chi phí giao lưu"** để xem cơ chế phân tích hệ quả ngày hôm sau theo độ tuổi (B12).
    - Thử chuyển đổi giữa 3 cấp độ **Giọng điệu (Tone)** hoặc đổi giữa 6 **Hồ sơ (Profile)** để xem giao diện và câu từ tự động thay đổi.
    - Thử chuyển sang tab **Kế hoạch (Plan)**, **Thành tựu (Achievements)** (thử bấm Đóng ngày), **Mục tiêu (Goals)** (thử tạo mục tiêu với Back-planning), hoặc mở trang **Admin**.
+
+
+---
+
+## 📱 Quy trình Dựng iOS (CI/CD) & Phân phối TestFlight (PRD v0.3.60 Part A)
+
+Quy trình tự động hoá build iOS được cấu hình tại [.github/workflows/build-ios.yml](.github/workflows/build-ios.yml) và kiểm thử nhanh tại [.github/workflows/ci-check.yml](.github/workflows/ci-check.yml).
+
+### 1. Cơ chế kích hoạt (Tránh tốn quota macOS)
+- **CI Kiểm tra nhanh (Linux):** Tự động chạy trên mọi commit push lên nhánh `main` và Pull Request (chạy `check:i18n`, `check:storage`, `check:swift`, `test:vectors`, `tsc`, `build`).
+- **CI Build iOS (macOS runner):**
+  - **Tự động:** Chỉ kích hoạt khi có thay đổi trong thư mục `ios/**` hoặc workflow `.github/workflows/build-ios.yml`.
+  - **Chạy tay (Thủ công):** Vào tab **Actions** trên GitHub ➔ Chọn **Build iOS IPA & TestFlight** ➔ Nhấn **Run workflow** ➔ Chọn nhánh `main` ➔ Bấm **Run workflow**.
+
+### 2. Danh sách GitHub Secrets cần có cho TestFlight
+Anh Lee tự tạo và lưu trực tiếp trong **Settings > Secrets and variables > Actions** của repository (không gửi qua chat hay tài liệu công khai):
+
+| Tên Secret | Ý nghĩa |
+|---|---|
+| `APPLE_CERTIFICATE_BASE64` | File chứng chỉ phân phối (`.p12`) mã hoá Base64 |
+| `P12_PASSWORD` | Mật khẩu giải nén file `.p12` |
+| `APPLE_PROVISION_PROFILE_BASE64` | File hồ sơ cấp phép (`.mobileprovision`) mã hoá Base64 |
+| `APP_STORE_CONNECT_API_KEY_ID` | Key ID (10 ký tự) từ App Store Connect |
+| `APP_STORE_CONNECT_API_ISSUER_ID` | Issuer ID (dạng UUID) từ App Store Connect |
+| `APP_STORE_CONNECT_API_KEY_BASE64` | Nội dung file khoá riêng tư (`AuthKey_XXXXX.p8`) mã hoá Base64 |
+
+> **Lưu ý bảo mật:** Anh Lee là người duy nhất nắm giữ các khoá trên. Khi chưa cấu hình Secrets, workflow sẽ tự động đóng gói tệp `TAIOTime.ipa` chưa ký đưa lên mục **Artifacts** để tải về cài nhanh qua Sideloadly trên máy cá nhân.

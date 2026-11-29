@@ -23,6 +23,9 @@
 		A10000092FE993A70072D4E8 /* TAIONativePlugin+Alarm.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000A2FE993A70072D4E8 /* TAIONativePlugin+Alarm.swift */; };
 		A100000B2FE993A70072D4E8 /* TAIOMotionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000C2FE993A70072D4E8 /* TAIOMotionService.swift */; };
 		A100000D2FE993A70072D4E8 /* TAIONativePlugin+Motion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000E2FE993A70072D4E8 /* TAIONativePlugin+Motion.swift */; };
+		A100000F2FE993A70072D4E8 /* TAIOPaletteColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000102FE993A70072D4E8 /* TAIOPaletteColors.swift */; };
+		A10000112FE993A70072D4E8 /* TAIOSpeechPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000122FE993A70072D4E8 /* TAIOSpeechPlugin.swift */; };
+		A10000132FE993A70072D4E8 /* TAIONativePlugin+Calendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000142FE993A70072D4E8 /* TAIONativePlugin+Calendar.swift */; };
 		B20000012FE993A70072D4E8 /* TAIOWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000022FE993A70072D4E8 /* TAIOWidgetBundle.swift */; };
 		B20000032FE993A70072D4E8 /* TAIOWidgetLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000042FE993A70072D4E8 /* TAIOWidgetLiveActivity.swift */; };
 		B20000052FE993A70072D4E8 /* TAIOLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000022FE993A70072D4E8 /* TAIOLiveActivityAttributes.swift */; };
@@ -74,6 +77,9 @@
 		A100000A2FE993A70072D4E8 /* TAIONativePlugin+Alarm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TAIONativePlugin+Alarm.swift"; sourceTree = "<group>"; };
 		A100000C2FE993A70072D4E8 /* TAIOMotionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TAIOMotionService.swift; sourceTree = "<group>"; };
 		A100000E2FE993A70072D4E8 /* TAIONativePlugin+Motion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TAIONativePlugin+Motion.swift"; sourceTree = "<group>"; };
+		A10000102FE993A70072D4E8 /* TAIOPaletteColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TAIOPaletteColors.swift; sourceTree = "<group>"; };
+		A10000122FE993A70072D4E8 /* TAIOSpeechPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TAIOSpeechPlugin.swift; sourceTree = "<group>"; };
+		A10000142FE993A70072D4E8 /* TAIONativePlugin+Calendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TAIONativePlugin+Calendar.swift"; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		B20000022FE993A70072D4E8 /* TAIOWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TAIOWidgetBundle.swift; sourceTree = "<group>"; };
 		B20000042FE993A70072D4E8 /* TAIOWidgetLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TAIOWidgetLiveActivity.swift; sourceTree = "<group>"; };
@@ -136,6 +142,9 @@
 				A100000A2FE993A70072D4E8 /* TAIONativePlugin+Alarm.swift */,
 				A100000C2FE993A70072D4E8 /* TAIOMotionService.swift */,
 				A100000E2FE993A70072D4E8 /* TAIONativePlugin+Motion.swift */,
+				A10000102FE993A70072D4E8 /* TAIOPaletteColors.swift */,
+				A10000122FE993A70072D4E8 /* TAIOSpeechPlugin.swift */,
+				A10000142FE993A70072D4E8 /* TAIONativePlugin+Calendar.swift */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
@@ -290,6 +299,9 @@
 				A10000092FE993A70072D4E8 /* TAIONativePlugin+Alarm.swift in Sources */,
 				A100000B2FE993A70072D4E8 /* TAIOMotionService.swift in Sources */,
 				A100000D2FE993A70072D4E8 /* TAIONativePlugin+Motion.swift in Sources */,
+				A100000F2FE993A70072D4E8 /* TAIOPaletteColors.swift in Sources */,
+				A10000112FE993A70072D4E8 /* TAIOSpeechPlugin.swift in Sources */,
+				A10000132FE993A70072D4E8 /* TAIONativePlugin+Calendar.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
