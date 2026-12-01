@@ -1,4 +1,4 @@
-import { 
+import type { 
   UserProfile, 
   Goal, 
   TimeBlock, 
@@ -19,7 +19,7 @@ import {
   BackfillEntry,
   PassiveTimeSuggestion,
   SavedPlace
-} from '../types';
+} from '../types/index.ts';
 
 export const PROFILES: Record<string, UserProfile> = {
   owner: {
@@ -644,7 +644,7 @@ export const INITIAL_AI_SUGGESTIONS: SuperAdminAISuggestion[] = [
 ];
 
 // B17: Appearance & Color Palettes (PRD v0.12 - v0.16)
-import { ColorPalette, PaletteColors, InterruptionActivityCategory } from '../types';
+import type { ColorPalette, PaletteColors, InterruptionActivityCategory } from '../types/index.ts';
 
 export const PALETTES: Record<ColorPalette, PaletteColors> = {
   red: {

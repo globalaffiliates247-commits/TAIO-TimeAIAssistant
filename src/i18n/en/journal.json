@@ -154,5 +154,52 @@
     "confirmBtn": "Confirm done",
     "remindTitle": "Task reminder at {{place}}",
     "timeSegmentOpened": "Opened time segment \"{{task}}\" at {{place}}."
-  }
+  },
+  "summary": {
+    "timedLabel": "timed",
+    "flexLabel": "flexible"
+  },
+  "template": {
+    "hide": "Hide template frames",
+    "show": "Show template frames",
+    "skippedToday": "Skipped fixed frame for today",
+    "fixedLabel": "Fixed schedule template"
+  },
+  "dayClose": {
+    "pastUnclosedBanner": "This day is not closed yet",
+    "closeThisDayCta": "Close this day",
+    "unclosedBadge": "Unclosed"
+  },
+  "autoElapsed": {
+    "manualPastLogged": "Logged \"{{title}}\" ({{start}}–{{end}}) as done.",
+    "dayPendingCount": "{{count}} auto-logged tasks for this day",
+    "confirmAllDay": "Confirm all for this day",
+    "confirmedAllToast": "Confirmed {{count}} tasks as done",
+    "ongoingQuestion": "Have you been working on this since {{start}}?",
+    "yesRunning": "Yes, working on it",
+    "justNote": "Just log time",
+    "badgeAutoDone": "Auto-logged",
+    "badgeAwaiting": "Awaiting confirmation",
+    "clickToReview": "Tap to confirm or edit",
+    "optConfirmed": "Yes, done",
+    "optNotDone": "Not done",
+    "clearedTimeToast": "Cleared auto-logged time and reopened task",
+    "optEditDuration": "Edit duration",
+    "optContinueLater": "Continue later"
+  },
+  "gap": {
+    "added": "✓ Added \"{{title}}\" ({{start}} – {{end}})"
+  },
+  "dedup": {
+    "alreadyExists": "This task already exists"
+  },
+  "deleteSubtasksConfirm": "Delete all {{count}} subtasks as well?",
+  "taskDeleted": "Task deleted",
+  "dayCloseTitleLocked": "Day Close title is fixed; updated time and duration.",
+  "saveFailed": "Could not save changes. Kept your draft so you can retry.",
+  "startedTaskToast": "▶ Started \"{{title}}\" ({{mins}}m)",
+  "updated": "Updated",
+  "runningTag": "running",
+  "stopTaskTitle": "Stop / End task",
+  "startTaskTitle": "Start this task now"
 }

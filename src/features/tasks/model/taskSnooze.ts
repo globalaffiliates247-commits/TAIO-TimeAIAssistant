@@ -29,6 +29,9 @@ export interface TaskSnoozeContext {
   scheduleNativeNotification?: (opts: { id: string; title: string; body: string; delaySeconds: number }) => void;
   showToast?: (msg: string) => void;
   language?: 'vi' | 'en' | string;
+  forDate?: string; // PRD v0.3.61 Part G3: Target date of the prompt (never blindly overwrite today!)
+  setPendingDayCloseReminders?: React.Dispatch<React.SetStateAction<Record<string, { at: string; date: string; updatedAt: number }>>>;
+  onSkipPastDayClose?: (date: string) => void;
 }
 
 export interface SnoozeResult {
@@ -52,6 +55,8 @@ export function snoozeScheduleEntry(
   ctx: TaskSnoozeContext
 ): SnoozeResult | null {
   const today = getDeviceCalendarDate();
+  const targetDay = ctx.forDate || today;
+  const isPastDayPrompt = targetDay < today;
   const isDayClose = taskId === 'b-user-dayclose' || taskId === 'b-ritual-close';
   const isCard = taskId.startsWith('dc-') || ctx.dailyCardItems?.some(it => it.id === taskId);
 
@@ -65,47 +70,59 @@ export function snoozeScheduleEntry(
     : (blockInSchedule?.title || cardInItems?.text || 'Công việc');
 
   const curStartTime = isDayClose
-    ? (ctx.dayCloseOverrides?.[today]?.time || ctx.dayCloseConfig?.time || '21:30')
+    ? (ctx.dayCloseOverrides?.[targetDay]?.time || ctx.dayCloseConfig?.time || '21:30')
     : (cardInItems?.start || blockInSchedule?.startTime || '20:00');
 
   const curEndTime = isDayClose
-    ? (ctx.dayCloseOverrides?.[today]?.endTime || minutesToTime((timeToMinutes(curStartTime) + (ctx.dayCloseConfig?.durationMins || 15)) % 1440))
+    ? (ctx.dayCloseOverrides?.[targetDay]?.endTime || minutesToTime((timeToMinutes(curStartTime) + (ctx.dayCloseConfig?.durationMins || 15)) % 1440))
     : (cardInItems?.end || blockInSchedule?.endTime || minutesToTime((timeToMinutes(curStartTime) + 30) % 1440));
 
   // 1. Drop option
   if (option.type === 'drop') {
-    if (isDayClose && ctx.setDayCloseOverrides) {
-      ctx.setDayCloseOverrides(prev => ({
-        ...prev,
-        [today]: {
-          ...(prev[today] || {}),
-          time: curStartTime,
-          endTime: curEndTime,
-          status: 'dropped',
-        },
-      }));
+    if (isDayClose) {
+      if (isPastDayPrompt && ctx.onSkipPastDayClose) {
+        ctx.onSkipPastDayClose(targetDay);
+      } else if (ctx.setDayCloseOverrides) {
+        ctx.setDayCloseOverrides(prev => ({
+          ...prev,
+          [targetDay]: {
+            ...(prev[targetDay] || {}),
+            time: curStartTime,
+            endTime: curEndTime,
+            status: 'dropped',
+          },
+        }));
+      }
     } else if (isCard) {
       ctx.updateDailyCardItem(taskId, { status: 'dropped' });
     } else {
       ctx.setBlocks(prev => prev.map(b => b.id === taskId ? { ...b, status: 'dropped', statusDate: today } : b));
     }
-    ctx.showToast?.(ctx.language === 'vi' ? 'Đã bỏ qua hôm nay.' : 'Skipped for today.');
+    ctx.showToast?.(ctx.language === 'vi' ? 'Đã bỏ qua.' : 'Skipped.');
     return { action: 'dropped', snoozeCount: 0 };
   }
 
   // 2. Defer to tomorrow / morning routine
   if (option.type === 'defer_tomorrow' || option.type === 'tomorrow_morning') {
-    if (isDayClose && ctx.setDayCloseOverrides) {
-      ctx.setDayCloseOverrides(prev => ({
-        ...prev,
-        [today]: {
-          ...(prev[today] || {}),
-          time: curStartTime,
-          endTime: curEndTime,
-          status: 'dropped',
-        },
-      }));
-      ctx.showToast?.(ctx.language === 'vi' ? 'Đã dời nhắc sang sáng mai trong thẻ Bắt đầu ngày.' : 'Snoozed until tomorrow morning routine.');
+    if (isDayClose) {
+      if (isPastDayPrompt) {
+        // Put in pending reminders for review without touching today's normal evening reminder
+        ctx.setPendingDayCloseReminders?.(prev => ({
+          ...prev,
+          [targetDay]: { at: curStartTime, date: targetDay, updatedAt: Date.now() },
+        }));
+      } else if (ctx.setDayCloseOverrides) {
+        ctx.setDayCloseOverrides(prev => ({
+          ...prev,
+          [targetDay]: {
+            ...(prev[targetDay] || {}),
+            time: curStartTime,
+            endTime: curEndTime,
+            status: 'dropped',
+          },
+        }));
+      }
+      ctx.showToast?.(ctx.language === 'vi' ? 'Đã đưa vào danh sách Ngày chưa khép.' : 'Moved to Unclosed Days list.');
     } else if (isCard) {
       ctx.updateDailyCardItem(taskId, { status: 'carried' });
       ctx.showToast?.(ctx.language === 'vi' ? 'Đã dời sang ngày mai.' : 'Deferred to tomorrow.');
@@ -144,23 +161,30 @@ export function snoozeScheduleEntry(
 
   let nextSnoozeCount = 1;
 
-  // 5. Apply persistence
+  // 5. Apply persistence (PRD v0.3.61 Part G3: separate pending reminder when forDate < today)
   if (isDayClose) {
-    const prevOv = ctx.dayCloseOverrides?.[today];
-    nextSnoozeCount = (prevOv?.count || 0) + 1;
-    const history = [...(prevOv?.history || []), { from: curStartTime, to: targetTime, at: Date.now() }];
-    if (ctx.setDayCloseOverrides) {
-      ctx.setDayCloseOverrides(prev => ({
+    if (isPastDayPrompt) {
+      ctx.setPendingDayCloseReminders?.(prev => ({
         ...prev,
-        [today]: {
-          time: targetTime,
-          endTime: newEndTime,
-          durationMins: durM,
-          status: 'planned',
-          count: nextSnoozeCount,
-          history,
-        },
+        [targetDay]: { at: targetTime, date: targetDay, updatedAt: Date.now() },
       }));
+    } else {
+      const prevOv = ctx.dayCloseOverrides?.[targetDay];
+      nextSnoozeCount = (prevOv?.count || 0) + 1;
+      const history = [...(prevOv?.history || []), { from: curStartTime, to: targetTime, at: Date.now() }];
+      if (ctx.setDayCloseOverrides) {
+        ctx.setDayCloseOverrides(prev => ({
+          ...prev,
+          [targetDay]: {
+            time: targetTime,
+            endTime: newEndTime,
+            durationMins: durM,
+            status: 'planned',
+            count: nextSnoozeCount,
+            history,
+          },
+        }));
+      }
     }
   } else if (isCard) {
     const prevCount = cardInItems?.snoozeCount || 0;

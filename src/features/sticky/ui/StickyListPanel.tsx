@@ -16,7 +16,7 @@ import { STICKY_COLORS, StickyColor, StickyNote, getStickyNoteTitle } from '../m
 import { useApp } from '@/context/AppContext';
 import { useT } from '@/i18n/useT';
 import { getDeviceCalendarDate } from '@/core/clock';
-import { getPreviousDay } from '@/features/dayclose';
+import { getPreviousDay, getDayCloseStatus } from '@/features/dayclose';
 import { 
   Search, 
   Plus, 
@@ -31,7 +31,7 @@ import {
 
 export const StickyListPanel: React.FC<{ isPhone?: boolean }> = ({ isPhone = false }) => {
   const { notes, activeId, listPanelOpen } = useStickyState();
-  const { language, showToast } = useApp();
+  const { language, showToast, closedDays } = useApp();
   const { t } = useT();
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'modified' | 'created' | 'color'>('modified');
@@ -377,6 +377,7 @@ export const StickyListPanel: React.FC<{ isPhone?: boolean }> = ({ isPhone = fal
 
         {filteredDayNotes.map(n => {
           const isTodayNote = n.date === today;
+          const isPastUnclosed = Boolean(n.date && n.date < today && getDayCloseStatus(closedDays, n.date) !== 'closed');
           const isActive = n.id === activeId && n.open;
 
           return (
@@ -395,6 +396,11 @@ export const StickyListPanel: React.FC<{ isPhone?: boolean }> = ({ isPhone = fal
                   {getStickyNoteTitle(n, today, language, false)}
                 </span>
               </div>
+              {isPastUnclosed && (
+                <span className="text-[9px] font-medium text-amber-800 border border-dashed border-amber-400 px-1.5 py-0.5 rounded-md shrink-0">
+                  {t('journal:dayClose.unclosedBadge', 'Chưa khép')}
+                </span>
+              )}
               {isTodayNote && (
                 <span className="text-[9px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-md">
                   {language === 'vi' ? 'Hiện tại' : 'Current'}

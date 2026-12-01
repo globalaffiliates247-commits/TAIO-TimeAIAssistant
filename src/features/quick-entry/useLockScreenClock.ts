@@ -95,7 +95,7 @@ function buildWidgetSchedule(blocks: TimeBlock[], template: any[], now = new Dat
 }
 
 export function useLockScreenClock() {
-  const { scheduleBlocks, dayTemplate, goals, isNativePlatform, freeTimers, language } = useApp();
+  const { scheduleBlocks, dayTemplate, goals, isNativePlatform, freeTimers, language, focusTaskId, dailyCardItems } = useApp();
   const lastRunningBlockIdRef = useRef<string | null>(null);
   const lastPayloadRef = useRef<string>('');
 
@@ -119,9 +119,9 @@ export function useLockScreenClock() {
         return;
       }
 
-      // Universal 3-state clock calculation (spec E1.1 & E1.4)
+      // Universal 3-state clock calculation (spec E1.1 & E1.4 & v0.3.61 Part I)
       const now = new Date();
-      const state = clockState(scheduleBlocks, dayTemplate, now, language);
+      const state = clockState(scheduleBlocks, dayTemplate, now, language, focusTaskId, dailyCardItems);
 
       const blockId = state.block?.id || `anchor-${state.mode}`;
       const taskTitle = state.title;

@@ -83,6 +83,7 @@ export const ProfileModal: React.FC = () => {
     isNativePlatform,
     showToast,
     scheduleBlocks,
+    currentBlock,
     goals,
     remainingSampleGoals,
     deleteGoal,
@@ -91,6 +92,8 @@ export const ProfileModal: React.FC = () => {
     customAreaNames,
     updateCustomAreaNames,
     resetCustomAreaNames,
+    defaultTaskDurationMins,
+    setDefaultTaskDurationMins,
   } = useApp();
 
   const { t } = useT('settings');
@@ -190,7 +193,7 @@ export const ProfileModal: React.FC = () => {
     setLockScreenClockEnabled(true);
 
     if (isNativePlatform) {
-      const inProgress = scheduleBlocks.find(b => b.status === 'in_progress');
+      const inProgress = currentBlock;
       if (inProgress) {
         const linkedGoal = goals.find(g => g.id === inProgress.goalId);
         const res = await startNativeLiveActivity({
@@ -740,6 +743,50 @@ export const ProfileModal: React.FC = () => {
                   settings={alarmSettings}
                   onSettingsChange={setAlarmSettings}
                 />
+              </div>
+
+              {/* PRD v0.3.61 Part H2: Default estimated duration when task has no duration */}
+              <div className="pt-2 border-t border-slate-200/80">
+                <div className="p-3.5 rounded-2xl bg-slate-50/70 border border-slate-200 space-y-2.5">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900">
+                      {t('settings.defaultDurationTitle', 'Thời lượng mặc định cho việc chưa ước tính')}
+                    </h4>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {t('settings.defaultDurationDesc', 'Dùng khi việc có giờ bắt đầu nhưng không ghi giờ kết thúc hay số phút.')}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[15, 20, 30, 45, 60].map(mins => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => setDefaultTaskDurationMins(mins)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                          defaultTaskDurationMins === mins
+                            ? 'bg-[var(--taio-brand)] text-[var(--taio-on-brand)] border-transparent shadow-xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {mins}p
+                      </button>
+                    ))}
+                    <div className="flex items-center gap-1 ml-auto">
+                      <input
+                        type="number"
+                        min={5}
+                        max={240}
+                        value={defaultTaskDurationMins}
+                        onChange={e => {
+                          const v = parseInt(e.target.value, 10);
+                          if (!Number.isNaN(v)) setDefaultTaskDurationMins(v);
+                        }}
+                        className="w-16 px-2 py-1 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 text-center font-semibold"
+                      />
+                      <span className="text-xs text-slate-500">{t('settings.minutesUnit', 'phút')}</span>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {/* PRD FIX v0.3.30 Part E1: Cá nhân -> Ghim đồng hồ & Hướng dẫn Widget */}

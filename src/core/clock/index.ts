@@ -148,12 +148,15 @@ export function computeBlockStatus(
   if (effectiveOutcome === 'done_on_time' || effectiveOutcome === 'done_over_time') {
     return 'done';
   }
-  if (effectiveStatus === 'done' || effectiveStatus === 'partly_done' || effectiveStatus === 'dropped') {
+  if (effectiveStatus === 'done' || effectiveStatus === 'partly_done' || effectiveStatus === 'dropped' || effectiveStatus === 'auto_done' || effectiveStatus === 'awaiting_confirm') {
     return effectiveStatus;
   }
 
   // PRD v0.3.56 Phần A4: If block belongs to another day, never return in_progress
   if (block.date && block.date !== currentDate) {
+    return 'planned';
+  }
+  if (!isTemplateOrRitual && !block.date && block.statusDate && block.statusDate !== currentDate) {
     return 'planned';
   }
 
@@ -206,6 +209,18 @@ export function getBlockStatusDisplay(status: BlockStatus, language: 'vi' | 'en'
         label: isEn ? 'Done' : 'Đã xong',
         badgeClass: 'bg-slate-100 text-slate-800 border border-slate-300 font-medium',
         dotColor: 'bg-emerald-600',
+      };
+    case 'auto_done':
+      return {
+        label: isEn ? 'Auto-logged' : 'Ghi hộ',
+        badgeClass: 'bg-slate-100 text-slate-600 border border-dashed border-slate-300 font-medium',
+        dotColor: 'bg-slate-400',
+      };
+    case 'awaiting_confirm':
+      return {
+        label: isEn ? 'Awaiting Confirm' : 'Chờ xác nhận',
+        badgeClass: 'bg-amber-50 text-amber-900 border border-dashed border-amber-300 font-semibold',
+        dotColor: 'bg-amber-500',
       };
     case 'partly_done':
       return {

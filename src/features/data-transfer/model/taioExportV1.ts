@@ -22,7 +22,8 @@ import { getDeviceCalendarDate } from '@/core/clock';
 import { PROFILES } from '../../../data/mockData';
 import { toEpochMs, mergeCollectionsByUpdatedAt, getStorageItemSync, setStorageItemSync } from '../../../core/storage/durableStorage';
 import { loadUserMotivationState, saveUserMotivationState } from '@/features/motivation';
-import { loadTombstones, mergeTombstones, type Tombstone } from './tombstones';
+import { loadTombstones, mergeTombstones, recordTombstone, type Tombstone } from './tombstones';
+import { isMockCard } from './mockCleanup';
 import { getStickyNotesForExport, applyStickyNotesFromImport, loadStickyTombstones, type StickyTombstone } from '@/features/sticky/model/stickyStore';
 import type { StickyNote } from '@/features/sticky/model/stickyTypes';
 import { convertLegacyToWorkNodes, type WorkNode } from '@/domain/workNode';
@@ -1161,7 +1162,7 @@ export function applyTaioImport(
         date: typeof jObj.date === 'string' ? jObj.date : getDeviceCalendarDate(),
         start: typeof jObj.start === 'string' ? jObj.start : undefined,
         end: typeof jObj.end === 'string' ? jObj.end : undefined,
-        status: (['open', 'done', 'carried', 'left', 'dropped'].includes(jObj.status as string)
+        status: (['open', 'done', 'carried', 'left', 'dropped', 'in_progress', 'auto_done', 'awaiting_confirm'].includes(jObj.status as string)
           ? jObj.status
           : 'open') as ItemStatus,
         goalId: typeof jObj.goalId === 'string' ? jObj.goalId : undefined,
@@ -1172,9 +1173,16 @@ export function applyTaioImport(
         originalDate: typeof jObj.originalDate === 'string' ? jObj.originalDate : undefined,
         carryCount: typeof jObj.carryCount === 'number' ? jObj.carryCount : 0,
         carryHistory: Array.isArray(jObj.carryHistory) ? (jObj.carryHistory as any) : undefined,
-        origin: (['planned', 'basket', 'unplanned_goal', 'unplanned_outside'].includes(jObj.origin as string)
+        origin: (['planned', 'basket', 'unplanned_goal', 'unplanned_outside', 'interruption'].includes(jObj.origin as string)
           ? jObj.origin
           : 'planned') as ItemOrigin,
+        recordSource: (['user', 'auto_elapsed', 'manual_log'].includes(jObj.recordSource as string)
+          ? jObj.recordSource
+          : undefined) as DailyCardItem['recordSource'],
+        isDefaultEstimate: typeof jObj.isDefaultEstimate === 'boolean' ? jObj.isDefaultEstimate : undefined,
+        confirmedAt: typeof jObj.confirmedAt === 'number' ? jObj.confirmedAt : undefined,
+        createdAt: (typeof jObj.createdAt === 'number' || typeof jObj.createdAt === 'string') ? jObj.createdAt : undefined,
+        deviceSource: typeof jObj.deviceSource === 'string' ? jObj.deviceSource : undefined,
         note: typeof jObj.note === 'string' ? jObj.note : undefined,
         nextStep: typeof jObj.nextStep === 'string' ? jObj.nextStep : undefined,
         timeUsedFor: typeof jObj.timeUsedFor === 'string' ? jObj.timeUsedFor : undefined,
@@ -1189,19 +1197,27 @@ export function applyTaioImport(
         extra: jObj.extra && typeof jObj.extra === 'object' ? (jObj.extra as Record<string, unknown>) : undefined,
       };
 
+      // PRD v0.3.61 Part F3: Never allow legacy sample mock cards back via JSON import
+      if (isMockCard(cardItem)) {
+        recordTombstone(cardItem.id);
+        continue;
+      }
+
       nextDailyCards = mergeItemById(nextDailyCards, cardItem, incomingTs, mode, journalCounters);
     }
   }
 
-  // Purge any cards deleted by tombstones (PRD v0.3.36 Part F2.3)
+  // Purge any cards deleted by tombstones or identified as unmodified legacy mock cards (PRD v0.3.36 Part F2.3 & v0.3.61 Part F3)
   const activeTombstones = loadTombstones();
-  if (activeTombstones.length > 0) {
-    const tombstoneMap = new Map(activeTombstones.map(t => [t.id, t.deletedAt]));
-    nextDailyCards = nextDailyCards.filter(c => {
-      const delAt = tombstoneMap.get(c.id);
-      return !delAt || toEpochMs(c.updatedAt) > delAt;
-    });
-  }
+  const tombstoneMap = new Map(activeTombstones.map(t => [t.id, t.deletedAt]));
+  nextDailyCards = nextDailyCards.filter(c => {
+    if (isMockCard(c)) {
+      recordTombstone(c.id);
+      return false;
+    }
+    const delAt = tombstoneMap.get(c.id);
+    return !delAt || toEpochMs(c.updatedAt) > delAt;
+  });
 
   // 8. Rebuild 24-hour TimeLedger from dayTemplate if dayTemplate was provided
   let nextTimeLedger = currentState.timeLedger;
@@ -1428,6 +1444,11 @@ export function buildTaioExportV1(state: AppImportableState): TaioExportV1 {
     carryCount: item.carryCount || 0,
     carryHistory: item.carryHistory || null,
     origin: item.origin || 'planned',
+    recordSource: item.recordSource || null,
+    isDefaultEstimate: item.isDefaultEstimate || false,
+    confirmedAt: item.confirmedAt || null,
+    createdAt: item.createdAt || null,
+    deviceSource: item.deviceSource || null,
     note: item.note || null,
     nextStep: item.nextStep || null,
     timeUsedFor: item.timeUsedFor || null,

@@ -20,7 +20,9 @@
     "apply": "Apply",
     "finish": "Finish",
     "expand": "Expand",
-    "collapse": "Collapse"
+    "collapse": "Collapse",
+    "undo": "Undo",
+    "back": "Back"
   },
   "navbar": {
     "goals": "Goals"

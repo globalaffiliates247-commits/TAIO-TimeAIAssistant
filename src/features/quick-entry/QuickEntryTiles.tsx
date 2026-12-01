@@ -17,6 +17,7 @@ export const QuickEntryTiles: React.FC = () => {
     dayTemplate,
     dailyCardItems,
     currentBlock,
+    focusTaskId,
     updateDailyCardItem,
     setBlocks,
     isTimerRunning,
@@ -44,9 +45,10 @@ export const QuickEntryTiles: React.FC = () => {
   const pendingCount = todayItems.filter(it => it.status !== 'done').length;
   const totalCount = todayItems.length;
 
-  // Active in-progress block or next planned block
+  // Active in-progress block (via single resolver clockState) or next planned block
   const nowMins = getDeviceTimeMinutes();
-  const inProgressBlock = scheduleBlocks.find(b => computeBlockStatus(b, nowMins) === 'in_progress');
+  const liveClockState = clockState(scheduleBlocks, dayTemplate, new Date(nowSec), language as 'vi' | 'en', focusTaskId, dailyCardItems);
+  const inProgressBlock = liveClockState.mode === 'task' ? liveClockState.block : null;
   const nextPlannedBlock = scheduleBlocks
     .filter(b => computeBlockStatus(b, nowMins) === 'planned')
     .sort((a, b) => a.startTime.localeCompare(b.startTime))[0];
@@ -97,7 +99,7 @@ export const QuickEntryTiles: React.FC = () => {
   const handleClockTileClick = () => {
     // If desktop electron has clock window API, trigger it
     if (typeof window !== 'undefined' && (window as any).taioAPI?.openClockWindow) {
-      const st = clockState(scheduleBlocks, dayTemplate, new Date(), language as 'vi' | 'en');
+      const st = clockState(scheduleBlocks, dayTemplate, new Date(), language as 'vi' | 'en', focusTaskId, dailyCardItems);
       openClockWindowWithSync({
         taskId: st.block?.id || null,
         title: st.title,

@@ -1,6 +1,6 @@
 // PRD FIX v0.3.28 Part A1 & A3: Unified Quick Line Commit with Goal & Duration Parser
 import type { Goal, ItemOrigin } from '../../types/index.ts';
-import { parseTimedText, toMins, toTime } from '../sticky/model/timeline.ts';
+import { parseTimedText, toMins, toTime, DEFAULT_DURATION } from '../sticky/model/timeline.ts';
 
 export interface QuickLineDeps {
   addDailyCardItem: (item: {
@@ -13,6 +13,7 @@ export interface QuickLineDeps {
     extra?: Record<string, unknown>;
   }) => string;
   goals?: Goal[];
+  defaultDurationMins?: number;
 }
 
 const stripAccents = (s: string) =>
@@ -76,15 +77,21 @@ export function commitQuickLine(
     }
   }
 
-  // 3. Duration & End time
+  // 3. Duration & End time (PRD v0.3.61 Part H2: configurable default duration)
+  const fallbackDur = deps.defaultDurationMins && deps.defaultDurationMins > 0
+    ? deps.defaultDurationMins
+    : DEFAULT_DURATION;
   if (parsed.durationMins) {
     extra.estimateMins = parsed.durationMins;
   }
 
   let end: string | undefined;
   if (parsed.time) {
-    const dur = parsed.durationMins || 30;
+    const dur = parsed.durationMins || fallbackDur;
     end = toTime(toMins(parsed.time) + dur);
+    if (!parsed.durationMins) {
+      extra.isDefaultEstimate = true;
+    }
   }
 
   // Fallback text if time only was typed

@@ -57,6 +57,14 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
     setBlocks,
     setCheckInBlock,
     setCheckInModalOpen,
+    openFullCheckInForBlock,
+    markTaskDone,
+    overtimeBannerBlock,
+    dismissOvertimeBanner,
+    focusTaskId,
+    setFocusTaskId,
+    materializeTemplateBlock,
+    defaultTaskDurationMins,
     activeReturnPoint,
     isOffPlan,
     toggleOffPlan,
@@ -87,7 +95,7 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
   const now = new Date(nowSec);
   const todayStr = getDeviceCalendarDate(now);
   const nowMins = getDeviceTimeMinutes(now);
-  const state = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en');
+  const state = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en', focusTaskId, dailyCardItems);
 
   // Active block
   const activeTask: TimeBlock | undefined = state.block;
@@ -102,8 +110,8 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
     return false;
   });
 
-  // Menu ⋯ state
-  const [menuOpen, setMenuOpen] = useState(false);
+  // Unified popover state (PRD v0.3.61 Part B1: Only 1 popover open at a time)
+  const [openPopover, setOpenPopover] = useState<'running' | 'switcher' | 'goal' | 'menu' | null>(null);
   // Task detail modal state
   const [detailOpen, setDetailOpen] = useState(false);
   // "Tôi đang làm việc khác" modal
@@ -127,17 +135,14 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
   // PRD v0.3.35 Part D: Show/hide subtasks checklist in NowCurrentCard
   const [showSubTasks, setShowSubTasks] = useState(false);
 
-  // PRD v0.3.57 Part E: Multi-task tracking & transition banner
-  const [showRunningDropdown, setShowRunningDropdown] = useState(false);
+  // PRD v0.3.57 Part E: Transition banner
   const [taskTransitionBanner, setTaskTransitionBanner] = useState<{ completed: string; continuing: string } | null>(null);
   const prevActiveTaskRef = useRef<{ id: string; title: string } | null>(null);
 
-  // PRD v0.3.57 Part H2.5, H3, H4: Task switcher, idle next-task suggestions, quick task inline edit & goal link
-  const [showTaskSwitcher, setShowTaskSwitcher] = useState(false);
+  // PRD v0.3.57 Part H2.5, H3, H4: Idle next-task suggestions & quick task inline edit
   const [dismissedNextSuggestions, setDismissedNextSuggestions] = useState(false);
   const [isEditingTaskTitle, setIsEditingTaskTitle] = useState(false);
   const [taskTitleDraft, setTaskTitleDraft] = useState('');
-  const [showQuickGoalPicker, setShowQuickGoalPicker] = useState(false);
 
   const handleSwitchToDailyTask = (item: (typeof dailyCardItems)[number]) => {
     const startHM = minutesToTime(nowMins);
@@ -169,7 +174,8 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
       },
       { updateDailyCardItem, setBlocks, dailyCardItems }
     );
-    setShowTaskSwitcher(false);
+    setFocusTaskId(item.id);
+    setOpenPopover(null);
     showToast?.(t('now.startedTask', { title: item.text, defaultValue: `▶ Đang làm "${item.text}"` }));
   };
 
@@ -222,6 +228,9 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenPopover(null);
+      }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === '1') handleSetViewMode('remaining');
       if (e.key === '2') handleSetViewMode('elapsed');
@@ -559,10 +568,58 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
     );
   };
 
+  const renderOvertimeBanner = () => {
+    if (!overtimeBannerBlock) return null;
+    return (
+      <div className="p-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 animate-in fade-in slide-in-from-top-1">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+          <span className="truncate font-medium">
+            {t('now.overtimeBannerLabel', {
+              title: overtimeBannerBlock.title,
+              defaultValue: `Hết giờ "${overtimeBannerBlock.title}" · Xong chưa?`,
+            })}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              markTaskDone(overtimeBannerBlock.id);
+              dismissOvertimeBanner(overtimeBannerBlock.id);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
+          >
+            {t('now.overtimeDoneBtn', 'Xong')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              openFullCheckInForBlock(overtimeBannerBlock, 'manual');
+              dismissOvertimeBanner(overtimeBannerBlock.id);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-semibold text-[11px] cursor-pointer"
+          >
+            {t('now.overtimeDetailsBtn', 'Chưa xong / Chi tiết')}
+          </button>
+          <button
+            type="button"
+            onClick={() => dismissOvertimeBanner(overtimeBannerBlock.id)}
+            className="p-1 text-amber-600 hover:text-amber-900 cursor-pointer"
+            title={t('common.close', 'Đóng')}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   // 1 & 2. GAP / IDLE / TEMPLATE STATE (v0.3.34 Part E7: Unassigned Time Clock)
   if (state.mode === 'gap' || state.mode === 'template_or_current') {
     return (
       <div className="p-5 rounded-3xl bg-white border border-slate-200/90 shadow-md space-y-4 select-none animate-in fade-in duration-200">
+        {renderOvertimeBanner()}
         {/* Top line with Mode Switcher */}
         <div className="flex items-center justify-between text-xs text-slate-500 font-semibold border-b border-slate-100 pb-2.5">
           <span className="flex items-center gap-1.5 text-amber-600 font-bold uppercase tracking-wider">
@@ -707,7 +764,7 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
                   </button>
                 </form>
 
-                {/* Suggestions from unscheduled items */}
+                    {/* Suggestions from unscheduled items */}
                 {unscheduledOptions.length > 0 && (
                   <div className="flex items-center gap-1 flex-wrap pt-0.5">
                     <span className="text-[10.5px] text-slate-400 font-medium">
@@ -723,6 +780,54 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
                         {item.text}
                       </button>
                     ))}
+                  </div>
+                )}
+
+                {/* PRD v0.3.61 Part J1 / I Rule 4: Untouched template frame surfaced gently as routine suggestion */}
+                {state.suggestedTemplateBlock && (
+                  <div className="mt-1 p-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">
+                        {t('now.routineSuggestionLabel', 'Khung cố định gợi ý')}
+                      </span>
+                      <span className="font-semibold text-slate-700 truncate block">
+                        {state.suggestedTemplateBlock.title} ({state.suggestedTemplateBlock.startTime}–{state.suggestedTemplateBlock.endTime})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const tb = state.suggestedTemplateBlock!;
+                        const card = materializeTemplateBlock({
+                          templateItem: {
+                            id: tb.id,
+                            text: tb.title,
+                            date: todayStr,
+                            start: tb.startTime,
+                            end: tb.endTime,
+                            status: 'open',
+                            carryCount: 0,
+                            origin: 'planned',
+                            isTemplateBlock: true,
+                          },
+                          date: todayStr,
+                          overrideStatus: 'in_progress',
+                          silentUndo: true,
+                        });
+                        const dur = (card.extra as Record<string, unknown> | undefined)?.estimateMins as number | undefined || defaultTaskDurationMins || 30;
+                        updateDailyCardItem(card.id, {
+                          start: minutesToTime(nowMins),
+                          end: minutesToTime((nowMins + dur) % 1440),
+                          extra: { ...((card.extra as Record<string, unknown>) || {}), startedAt: Date.now() },
+                        });
+                        setFocusTaskId(card.id);
+                        showToast?.(t('now.startedTask', { title: card.text, defaultValue: `▶ Đang làm "${card.text}"` }));
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold text-[11px] shrink-0 cursor-pointer flex items-center gap-1"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>{t('now.startRoutineBtn', 'Bắt đầu')}</span>
+                    </button>
                   </div>
                 )}
 
@@ -800,6 +905,13 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
   // 3. ACTIVE TASK STATE ("ĐANG LÀM")
   return (
     <div className="p-5 rounded-3xl bg-white border border-slate-200/90 shadow-md space-y-4 select-none relative animate-in fade-in duration-200">
+      {openPopover !== null && (
+        <div
+          onClick={() => setOpenPopover(null)}
+          className="fixed inset-0 z-30 bg-black/20 sm:bg-transparent"
+        />
+      )}
+      {renderOvertimeBanner()}
       {/* PRD v0.3.57 Part E: Task transition notice */}
       {taskTransitionBanner && (
         <div className="p-2.5 rounded-2xl bg-blue-50 border border-blue-200 text-xs text-blue-900 font-medium flex items-center justify-between gap-2 animate-in fade-in slide-in-from-top-1">
@@ -834,39 +946,41 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
             </span>
           )}
           {(() => {
-            const allRunning = scheduleBlocks.filter(b => b.status === 'in_progress' && !b.isTemplateBlock && b.blockKind !== 'ritual' && (!b.date || b.date === todayStr));
+            const allRunning = state.runningTasks || [];
             if (allRunning.length <= 1) return null;
             return (
               <div className="relative">
                 <button
                   type="button"
-                  onClick={() => setShowRunningDropdown(prev => !prev)}
+                  onClick={() => setOpenPopover(p => p === 'running' ? null : 'running')}
                   className="ml-1 px-2 py-0.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10.5px] font-bold tracking-normal normal-case flex items-center gap-1 transition-colors cursor-pointer"
                   title={t('now.parallelRunningTooltip', 'Xem các việc đang chạy song song')}
                 >
                   <Layers className="w-3 h-3" />
                   <span>{t('now.parallelRunningTasks', { count: allRunning.length, defaultValue: `${allRunning.length} việc đang chạy` })}</span>
                 </button>
-                {showRunningDropdown && (
-                  <div className="absolute left-0 top-full mt-1 z-30 w-64 p-2 bg-white rounded-2xl shadow-xl border border-slate-200 text-xs normal-case tracking-normal animate-in fade-in zoom-in-95">
-                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1 px-1">
+                {openPopover === 'running' && (
+                  <div className="fixed inset-x-3 bottom-3 sm:inset-auto sm:absolute sm:left-0 sm:top-full sm:mt-1 z-40 sm:w-[min(256px,calc(100vw-32px))] max-h-72 overflow-y-auto p-2.5 bg-white rounded-2xl shadow-xl border border-slate-200 text-xs normal-case tracking-normal animate-in fade-in zoom-in-95">
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5 px-1">
                       {t('now.parallelRunningHeader', 'Việc đang chạy song song')}
                     </p>
                     <div className="space-y-1">
                       {allRunning.map(task => (
-                        <div
+                        <button
                           key={task.id}
-                          className={`p-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                          type="button"
+                          className={`w-full text-left p-2 rounded-xl flex items-start justify-between gap-2 cursor-pointer transition-colors ${
                             task.id === activeTask?.id ? 'bg-blue-50 text-blue-900 font-bold' : 'hover:bg-slate-50 text-slate-700 font-medium'
                           }`}
                           onClick={() => {
-                            setShowRunningDropdown(false);
+                            setFocusTaskId(task.id);
+                            setOpenPopover(null);
                             showToast?.(t('now.focusingTask', { title: task.title, defaultValue: `Đang tập trung "${task.title}"` }));
                           }}
                         >
-                          <span className="truncate">{task.title}</span>
-                          <span className="font-mono text-[10px] text-slate-400 shrink-0">{task.endTime}</span>
-                        </div>
+                          <span className="line-clamp-2 flex-1">{task.title}</span>
+                          <span className="font-mono text-[10px] text-slate-400 shrink-0 pt-0.5">{task.startTime}–{task.endTime}</span>
+                        </button>
                       ))}
                     </div>
                   </div>
@@ -915,22 +1029,17 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
           <div className="relative">
             <button
               type="button"
-              onClick={() => setMenuOpen(v => !v)}
+              onClick={() => setOpenPopover(p => p === 'menu' ? null : 'menu')}
               className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>
 
-            {menuOpen && (
-              <>
-                <div 
-                  onClick={() => setMenuOpen(false)} 
-                  className="fixed inset-0 z-30 bg-transparent" 
-                />
-                <div className="absolute right-0 top-8 z-40 w-52 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 text-xs text-slate-700 space-y-0.5">
+            {openPopover === 'menu' && (
+              <div className="fixed inset-x-3 bottom-3 sm:inset-auto sm:absolute sm:right-0 sm:top-8 z-40 sm:w-[min(220px,calc(100vw-32px))] rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 text-xs text-slate-700 space-y-0.5">
                   <button
                     type="button"
-                    onClick={() => { setDoingOtherOpen(true); setMenuOpen(false); }}
+                    onClick={() => { setDoingOtherOpen(true); setOpenPopover(null); }}
                     className="w-full text-left px-3 py-2 hover:bg-slate-50 font-semibold flex items-center gap-2"
                   >
                     <RotateCcw className="w-3.5 h-3.5 text-amber-600" />
@@ -938,7 +1047,7 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
                   </button>
                   <button
                     type="button"
-                    onClick={() => { toggleOffPlan(); setMenuOpen(false); }}
+                    onClick={() => { toggleOffPlan(); setOpenPopover(null); }}
                     className="w-full text-left px-3 py-2 hover:bg-slate-50 font-semibold flex items-center gap-2"
                   >
                     <AlertTriangle className="w-3.5 h-3.5 text-red-500" />
@@ -946,14 +1055,13 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setDetailOpen(true); setMenuOpen(false); }}
+                    onClick={() => { setDetailOpen(true); setOpenPopover(null); }}
                     className="w-full text-left px-3 py-2 hover:bg-slate-50 font-semibold flex items-center gap-2 border-t border-slate-100"
                   >
                     <Bookmark className="w-3.5 h-3.5 text-blue-500" />
                     <span>{language === 'en' ? 'Task details & criteria' : 'Chi tiết việc & tiêu chí'}</span>
                   </button>
-                </div>
-              </>
+              </div>
             )}
           </div>
         </div>
@@ -1025,23 +1133,23 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
           })()}
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* PRD v0.3.57 Part H2.5: Switch task directly from clock */}
+            {/* PRD v0.3.57 Part H2.5 & v0.3.61 Part B: Switch task directly from clock */}
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setShowTaskSwitcher(v => !v)}
+                onClick={() => setOpenPopover(p => p === 'switcher' ? null : 'switcher')}
                 className="h-9 px-2.5 rounded-xl flex items-center gap-1 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-600 text-xs font-semibold transition-colors cursor-pointer"
                 title={t('now.switchTaskTooltip', 'Đổi sang việc khác hôm nay')}
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">{t('now.switchTask', 'Đổi việc')}</span>
               </button>
-              {showTaskSwitcher && (() => {
+              {openPopover === 'switcher' && (() => {
                 const switchable = dailyCardItems
                   .filter(i => i.date === todayStr && i.id !== activeTask?.id && (i.status === 'open' || i.status === 'left'))
                   .sort((a, b) => (a.start || '23:59').localeCompare(b.start || '23:59'));
                 return (
-                  <div className="absolute right-0 top-full mt-1 z-40 w-64 max-h-60 overflow-y-auto p-2 bg-white rounded-2xl shadow-xl border border-slate-200 text-xs">
+                  <div className="fixed inset-x-3 bottom-3 sm:inset-auto sm:absolute sm:right-0 sm:top-full sm:mt-1 z-40 sm:w-[min(256px,calc(100vw-32px))] max-h-64 overflow-y-auto p-2.5 bg-white rounded-2xl shadow-xl border border-slate-200 text-xs">
                     <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-1.5 pb-1">
                       {t('now.switchTaskHeader', 'Đổi sang việc hôm nay')}
                     </p>
@@ -1056,10 +1164,10 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
                             key={item.id}
                             type="button"
                             onClick={() => handleSwitchToDailyTask(item)}
-                            className="w-full text-left px-2 py-1.5 rounded-xl hover:bg-blue-50 text-slate-700 hover:text-blue-900 flex items-center justify-between gap-2 cursor-pointer"
+                            className="w-full text-left px-2 py-1.5 rounded-xl hover:bg-blue-50 text-slate-700 hover:text-blue-900 flex items-start justify-between gap-2 cursor-pointer"
                           >
-                            <span className="truncate font-medium">{item.text}</span>
-                            {item.start && <span className="font-mono text-[10px] text-slate-400 shrink-0">{item.start}</span>}
+                            <span className="line-clamp-2 font-medium flex-1">{item.text}</span>
+                            {item.start && <span className="font-mono text-[10px] text-slate-400 shrink-0 pt-0.5">{item.start}</span>}
                           </button>
                         ))}
                       </div>
@@ -1085,19 +1193,19 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
           </div>
         </div>
 
-        {/* PRD v0.3.57 Part H4.4: Optional goal link right on clock when task has no goal */}
+        {/* PRD v0.3.57 Part H4.4 & v0.3.61 Part B: Optional goal link right on clock when task has no goal */}
         {activeTask && !activeTask.goalId && goals.length > 0 && (
           <div className="relative inline-block">
             <button
               type="button"
-              onClick={() => setShowQuickGoalPicker(v => !v)}
+              onClick={() => setOpenPopover(p => p === 'goal' ? null : 'goal')}
               className="px-2 py-0.5 rounded-lg border border-slate-200 hover:border-blue-300 text-[11px] font-medium text-slate-500 hover:text-blue-700 flex items-center gap-1 transition-colors cursor-pointer"
             >
               <Target className="w-3 h-3" />
               <span>{t('now.linkGoal', '+ Gắn mục tiêu')}</span>
             </button>
-            {showQuickGoalPicker && (
-              <div className="absolute left-0 top-full mt-1 z-40 w-60 max-h-48 overflow-y-auto p-1.5 bg-white rounded-2xl shadow-xl border border-slate-200 text-xs space-y-0.5">
+            {openPopover === 'goal' && (
+              <div className="fixed inset-x-3 bottom-3 sm:inset-auto sm:absolute sm:left-0 sm:top-full sm:mt-1 z-40 sm:w-[min(256px,calc(100vw-32px))] max-h-56 overflow-y-auto p-1.5 bg-white rounded-2xl shadow-xl border border-slate-200 text-xs space-y-0.5">
                 {goals.map(g => (
                   <button
                     key={g.id}
@@ -1108,10 +1216,10 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
                         { goalId: g.id },
                         { updateDailyCardItem, setBlocks, dailyCardItems }
                       );
-                      setShowQuickGoalPicker(false);
+                      setOpenPopover(null);
                       showToast?.(t('now.linkedGoal', { name: g.name, defaultValue: `Đã gắn mục tiêu "${g.name}"` }));
                     }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-slate-50 text-slate-700 truncate font-medium cursor-pointer"
+                    className="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-slate-50 text-slate-700 line-clamp-2 font-medium cursor-pointer"
                   >
                     {g.name}
                   </button>

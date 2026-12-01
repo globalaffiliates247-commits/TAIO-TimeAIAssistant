@@ -50,8 +50,8 @@ export const NowNextList: React.FC = () => {
                   {task.startTime}
                 </span>
                 {(task.isTemplateBlock || task.blockKind === 'ritual') && (
-                  <span title="Khung cố định" className="text-slate-400 shrink-0 text-xs">
-                    🔁
+                  <span title={t('journal:template.fixedLabel', 'Khung cố định')} className="text-slate-400 shrink-0">
+                    <Repeat className="w-3.5 h-3.5" />
                   </span>
                 )}
                 <span className="font-semibold text-slate-900 truncate">

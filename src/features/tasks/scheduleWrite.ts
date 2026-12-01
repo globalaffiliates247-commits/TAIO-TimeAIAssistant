@@ -3,7 +3,7 @@ import type { TimeBlock, DailyCardItem } from '../../types';
 import { timeToMinutes, minutesToTime, getDeviceTimeMinutes, getDeviceCalendarDate } from '../../core/clock/index.ts';
 
 export interface ScheduleWriteContext {
-  updateDailyCardItem: (id: string, patch: Partial<DailyCardItem>) => void;
+  updateDailyCardItem: (id: string, patch: Partial<DailyCardItem>) => void | boolean;
   setBlocks: React.Dispatch<React.SetStateAction<TimeBlock[]>>;
   blocks?: TimeBlock[];
   dailyCardItems?: DailyCardItem[];
@@ -30,23 +30,34 @@ export function updateScheduleEntry(
   patch: Partial<TimeBlock>,
   ctx: ScheduleWriteContext
 ): ScheduleWriteResult {
-  // Day-close ritual handler (PRD v0.3.36 Part E)
+  // Day-close ritual handler (PRD v0.3.36 Part E & v0.3.61 Part J5)
   if (id === 'b-user-dayclose' || id === 'b-ritual-close') {
     if (ctx.setDayCloseOverrides) {
-      const today = getDeviceCalendarDate();
+      const targetDate = (patch as any).date || getDeviceCalendarDate();
       ctx.setDayCloseOverrides(prev => {
-        const cur = prev[today] || {};
+        const cur = prev[targetDate] || {};
         const newTime = patch.startTime || cur.time || ctx.dayCloseConfig?.time || '21:30';
-        const newEndTime = patch.endTime || cur.endTime;
+        const explicitDur = (patch as any).durationMins ?? patch.estimatedMinutes;
+        let newDuration = typeof explicitDur === 'number' && explicitDur > 0
+          ? explicitDur
+          : (cur.durationMins || ctx.dayCloseConfig?.durationMins || 15);
+        let newEndTime = patch.endTime || cur.endTime;
+        if (patch.startTime && patch.endTime) {
+          const span = (timeToMinutes(patch.endTime) - timeToMinutes(patch.startTime) + 1440) % 1440;
+          if (span > 0) newDuration = span;
+        } else if (newDuration > 0 && newTime) {
+          newEndTime = minutesToTime((timeToMinutes(newTime) + newDuration) % 1440);
+        }
         const newStatus = patch.status !== undefined
           ? (patch.status === 'done' ? 'done' : patch.status === 'dropped' ? 'dropped' : 'planned')
           : (cur.status || 'planned');
         return {
           ...prev,
-          [today]: {
+          [targetDate]: {
             ...cur,
             time: newTime,
             endTime: newEndTime,
+            durationMins: newDuration,
             status: newStatus,
           },
         };
@@ -113,6 +124,10 @@ export function updateScheduleEntry(
           const nowM = getDeviceTimeMinutes();
           cardPatch.end = minutesToTime(nowM % 1440);
         }
+      } else if (patch.status === 'auto_done') {
+        cardPatch.status = 'auto_done';
+      } else if (patch.status === 'awaiting_confirm') {
+        cardPatch.status = 'awaiting_confirm';
       } else if (patch.status === 'in_progress') {
         cardPatch.status = 'in_progress';
       } else {
@@ -158,7 +173,7 @@ export function updateScheduleEntry(
       const isTemplateOrRitual = b.isTemplateBlock || b.blockKind === 'ritual';
 
       if (isTemplateOrRitual) {
-        // v0.3.40 Part A3.1: Root template block properties MUST NOT be mutated for today's runtime actions.
+        // v0.3.40 Part A3.1 & v0.3.61 Part J3: Root template block properties (including title!) MUST NEVER be mutated for today's runtime actions.
         // startTime, endTime, and status for today belong strictly inside dailyOverrides & dailyStatus.
         const prevOverrides = b.dailyOverrides?.[today] || {};
         const newStartTime = patch.startTime || prevOverrides.startTime || b.startTime;
@@ -168,10 +183,9 @@ export function updateScheduleEntry(
 
         return {
           ...b,
-          // Preserve root startTime, endTime, and status untouched!
+          // Preserve root title, startTime, endTime, and status untouched!
           ...(patch.goalId !== undefined ? { goalId: patch.goalId, goalName: patch.goalName } : {}),
           ...(patch.milestoneId !== undefined ? { milestoneId: patch.milestoneId, milestoneName: patch.milestoneName } : {}),
-          ...(patch.title !== undefined ? { title: patch.title } : {}),
           ...(patch.children !== undefined ? { children: patch.children } : {}),
           statusDate: today,
           dailyStatus: {

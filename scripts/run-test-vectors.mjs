@@ -21,6 +21,15 @@ import { normalizeSpokenEn } from '../src/features/intake/normalizeSpokenEn.ts';
 import { normalizeGoalVoice } from '../src/features/intake/normalizeGoalVoice.ts';
 import { intakeTask } from '../src/features/intake/intakeTask.ts';
 import { coalesceAppUsageRecords } from '../src/features/app-usage/coalesce.ts';
+import { materializeTemplateAsDailyCard, applyTemplateReplacementToBlocks } from '../src/features/tasks/model/templateDetach.ts';
+import { resolveActiveTask } from '../src/features/clock/model/resolveActiveTask.ts';
+import { evaluateStartTaskStep } from '../src/features/tasks/model/startTaskDecision.ts';
+import { evaluateDayClosePromptAction } from '../src/features/dayclose/model/dayCloseDecision.ts';
+import { findDayToClose } from '../src/features/dayclose/model/dayToClose.ts';
+import { markDayClosed, isDayClosed, isDayHandled, getDayCloseStatus } from '../src/features/dayclose/model/closedDays.ts';
+import { evaluateElapsedTasks, evaluateManualPastTask } from '../src/features/tasks/model/autoElapsed.ts';
+import { findRecentDuplicateCard, findDuplicateCardGroups, buildMergedDuplicatePatch } from '../src/features/tasks/model/dedupTasks.ts';
+import { isMockCard, detectRemainingMockData } from '../src/features/data-transfer/model/mockCleanup.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -779,6 +788,320 @@ for (const rt of ringTests) {
     passed++;
   } else {
     console.error(`[FAIL] coalesceAppUsageRecords test failed: ${JSON.stringify(coalesced)}`);
+    failed++;
+  }
+}
+
+// =====================================================================
+// PRD v0.3.61 Test Vectors (Parts J-8, I-7, A-6, G-6, H-11, C, F)
+// =====================================================================
+
+// Part J-8: Template detach & intrinsic duration
+{
+  const tplBlocks = [
+    {
+      id: 'tpl-lunch',
+      title: 'Nghỉ trưa & Ăn',
+      startTime: '12:00',
+      endTime: '13:00',
+      estimatedMinutes: 60,
+      type: 'personal',
+      status: 'planned',
+      isTemplateBlock: true,
+      goalId: 'g-none',
+    },
+    {
+      id: 'tpl-missing-end',
+      title: 'Nghỉ ngắn',
+      startTime: '15:00',
+      endTime: '',
+      type: 'personal',
+      status: 'planned',
+      isTemplateBlock: true,
+      goalId: 'g-none',
+    },
+  ];
+  const today = '2026-12-01';
+  const matExplicit = materializeTemplateAsDailyCard({
+    templateId: 'tpl-lunch',
+    templateTitle: 'Nghỉ trưa & Ăn',
+    templateStart: '12:00',
+    templateEnd: '13:00',
+    templateEstimatedMinutes: 60,
+    date: today,
+    overrideText: 'Ăn trưa với đối tác',
+    overrideDurationMins: 90,
+    defaultDurationMins: 30,
+  });
+  const matIntrinsic = materializeTemplateAsDailyCard({
+    templateId: 'tpl-lunch',
+    templateTitle: 'Nghỉ trưa & Ăn',
+    templateStart: '12:00',
+    templateEnd: '13:00',
+    templateEstimatedMinutes: 60,
+    date: today,
+    overrideText: 'Ăn trưa phở',
+    defaultDurationMins: 25,
+  });
+  const matMissingEnd = materializeTemplateAsDailyCard({
+    templateId: 'tpl-missing-end',
+    templateTitle: 'Nghỉ ngắn',
+    templateStart: '15:00',
+    date: today,
+    overrideText: 'Uống trà',
+    defaultDurationMins: 20,
+  });
+  const updatedBlocks = applyTemplateReplacementToBlocks(tplBlocks, 'tpl-lunch', today, matIntrinsic.newItem.id);
+  const builtToday = buildTodaySchedule(updatedBlocks, [matIntrinsic.newItem], today);
+  const builtTomorrow = buildTodaySchedule(updatedBlocks, [], '2026-12-02');
+
+  const ok =
+    matExplicit.durationMins === 90 &&
+    matExplicit.newItem.end === '13:30' &&
+    matIntrinsic.durationMins === 60 &&
+    matIntrinsic.newItem.end === '13:00' &&
+    matMissingEnd.durationMins === 20 &&
+    matMissingEnd.newItem.end === '15:20' &&
+    !builtToday.some(b => b.id === 'tpl-lunch') &&
+    builtToday.some(b => b.id === matIntrinsic.newItem.id) &&
+    builtTomorrow.some(b => b.id === 'tpl-lunch' && b.title === 'Nghỉ trưa & Ăn');
+
+  if (ok) passed++;
+  else {
+    console.error('[FAIL] Part J-8 template detach test failed');
+    failed++;
+  }
+}
+
+// Part I-7: Single Active Task Resolver (resolveActiveTask)
+{
+  const now = new Date(2026, 11, 1, 15, 0, 0); // 15:00 today (2026-12-01)
+  const taskA = {
+    id: 't-a',
+    title: 'Việc A',
+    startTime: '10:02',
+    endTime: '16:00',
+    status: 'in_progress',
+    date: '2026-12-01',
+    type: 'deep',
+    goalId: 'g1',
+    extra: { startedAt: new Date(2026, 11, 1, 10, 2, 0).getTime() },
+  };
+  const taskB = {
+    id: 't-b',
+    title: 'Việc B',
+    startTime: '14:53',
+    endTime: '16:30',
+    status: 'in_progress',
+    date: '2026-12-01',
+    type: 'deep',
+    goalId: 'g1',
+    extra: { startedAt: new Date(2026, 11, 1, 14, 53, 0).getTime() },
+  };
+  const pastA = {
+    ...taskA,
+    id: 't-past',
+    endTime: '12:00',
+  };
+  const tplOnly = {
+    id: 'tpl-1',
+    title: 'Khung mẫu chiều',
+    startTime: '14:00',
+    endTime: '16:00',
+    status: 'in_progress',
+    isTemplateBlock: true,
+    type: 'personal',
+    goalId: 'g-none',
+  };
+
+  const r1 = resolveActiveTask([taskA, taskB], null, now);
+  const r2 = resolveActiveTask([taskA, taskB], 't-a', now);
+  const r3 = resolveActiveTask([pastA, taskB], 't-past', now);
+  const r4 = resolveActiveTask([tplOnly], null, now);
+  const r5 = resolveActiveTask([taskB], 'deleted-id', now);
+
+  const ok =
+    r1.activeTask?.id === 't-b' && r1.runningCount === 2 &&
+    r2.activeTask?.id === 't-a' &&
+    r3.activeTask?.id === 't-b' &&
+    r4.activeTask?.id === 'tpl-1' && r4.isTemplateSuggestion === true && r4.runningCount === 0 &&
+    r5.activeTask?.id === 't-b';
+
+  if (ok) passed++;
+  else {
+    console.error('[FAIL] Part I-7 resolveActiveTask failed:', {
+      r1: r1.activeTask?.id,
+      r2: r2.activeTask?.id,
+      r3: r3.activeTask?.id,
+      r4: { id: r4.activeTask?.id, tpl: r4.isTemplateSuggestion },
+      r5: r5.activeTask?.id,
+    });
+    failed++;
+  }
+}
+
+// Part A-6: Loop-free Start-Task Decision State Machine
+{
+  const nextTask = {
+    id: 'next-1',
+    title: 'Họp nhóm',
+    startTime: '15:10',
+    endTime: '16:00',
+    status: 'planned',
+    type: 'meeting',
+    goalId: 'g1',
+  };
+  const pastItem = {
+    id: 'dc-start-1',
+    date: '2026-12-01',
+    text: 'Đọc báo cáo',
+    start: '13:00',
+    end: '13:45',
+    status: 'open',
+    carryCount: 0,
+    origin: 'planned',
+  };
+
+  // Combo 1: keepOriginalTime: false + fitGap: true -> must start in 1 step, never loop back to past_time
+  const s1 = evaluateStartTaskStep({ item: pastItem, options: { keepOriginalTime: false, pastTimeConfirmed: true, fitGap: true, overrunConfirmed: true }, scheduleBlocks: [nextTask], nowMins: 15 * 60 });
+  // Combo 2: keepOriginalTime: false + fitGap: false -> must start with full 45m
+  const s2 = evaluateStartTaskStep({ item: pastItem, options: { keepOriginalTime: false, pastTimeConfirmed: true, fitGap: false, overrunConfirmed: true }, scheduleBlocks: [nextTask], nowMins: 15 * 60 });
+  // Combo 3: keepOriginalTime: true -> preserves 13:00-13:45 without overrun prompt
+  const s3 = evaluateStartTaskStep({ item: pastItem, options: { keepOriginalTime: true, pastTimeConfirmed: true }, scheduleBlocks: [nextTask], nowMins: 15 * 60 });
+  // Combo 4: step transition past_time prompt -> confirm false -> overrun prompt -> confirm fitGap -> start
+  const stepA = evaluateStartTaskStep({ item: pastItem, options: {}, scheduleBlocks: [nextTask], nowMins: 15 * 60 });
+  const stepB = evaluateStartTaskStep({ item: pastItem, options: { ...stepA.preservedOptions, keepOriginalTime: false, pastTimeConfirmed: true }, scheduleBlocks: [nextTask], nowMins: 15 * 60 });
+  const stepC = evaluateStartTaskStep({ item: pastItem, options: { ...stepB.preservedOptions, fitGap: true, overrunConfirmed: true }, scheduleBlocks: [nextTask], nowMins: 15 * 60 });
+
+  const ok =
+    s1.outcome === 'start' && s1.durationMins === 10 &&
+    s2.outcome === 'start' && s2.durationMins === 45 &&
+    s3.outcome === 'start' && s3.effectiveStart === '13:00' &&
+    stepA.outcome === 'prompt' && stepA.modalType === 'past_time' &&
+    stepB.outcome === 'prompt' && stepB.modalType === 'overrun' &&
+    stepC.outcome === 'start' && stepC.effectiveStart === '15:00' && stepC.durationMins === 10;
+
+  if (ok) passed++;
+  else {
+    console.error('[FAIL] Part A-6 evaluateStartTaskStep failed', { s1, s2, s3, stepA, stepB, stepC });
+    failed++;
+  }
+}
+
+// Part G-6: Day Close Decision Gate & ClosedDays Status Matrix
+{
+  const d1 = evaluateDayClosePromptAction({
+    forDate: '2026-12-01', today: '2026-12-01', nowMins: 9 * 60, closeTargetMins: 21 * 60 + 30, bedtimeMins: 22 * 60 + 30, action: 'close_now',
+  });
+  const d2 = evaluateDayClosePromptAction({
+    forDate: '2026-12-01', today: '2026-12-01', nowMins: 9 * 60, closeTargetMins: 21 * 60 + 30, bedtimeMins: 22 * 60 + 30, action: 'snooze',
+  });
+  const d3 = evaluateDayClosePromptAction({
+    forDate: '2026-11-30', today: '2026-12-01', nowMins: 9 * 60, closeTargetMins: 21 * 60 + 30, bedtimeMins: 22 * 60 + 30, action: 'snooze',
+  });
+  const d4 = evaluateDayClosePromptAction({
+    forDate: '2026-11-30', today: '2026-12-01', nowMins: 9 * 60, closeTargetMins: 21 * 60 + 30, bedtimeMins: 22 * 60 + 30, action: 'skip',
+  });
+  const d5 = evaluateDayClosePromptAction({
+    forDate: '2026-12-01', today: '2026-12-01', nowMins: 22 * 60, closeTargetMins: 21 * 60 + 30, bedtimeMins: 22 * 60 + 30, action: 'close_now',
+  });
+
+  const cMap = markDayClosed({}, '2026-11-30', 'skipped');
+  const dayRes = findDayToClose(
+    [
+      { id: 'old-open', date: '2026-11-30', text: 'Việc cũ', status: 'open', carryCount: 0, origin: 'planned' },
+      { id: 'today-open', date: '2026-12-01', text: 'Việc hôm nay', status: 'open', carryCount: 0, origin: 'planned' },
+    ],
+    cMap,
+    '2026-12-01',
+    { nowMins: 22 * 60, closeTargetMins: 21 * 60 + 30 }
+  );
+
+  const ok =
+    d1.askEarlyCloseConfirm === true && d1.openCloseDayForDate === null &&
+    d2.writeSnoozeToToday === false && d2.keepTodayReminderIntact === true &&
+    d3.writeSnoozeToPastReminderDate === '2026-11-30' && d3.writeSnoozeToToday === false &&
+    d4.markSkippedDate === '2026-11-30' && d4.keepTodayReminderIntact === true &&
+    d5.openCloseDayForDate === '2026-12-01' && d5.askEarlyCloseConfirm === false &&
+    getDayCloseStatus(cMap, '2026-11-30') === 'skipped' &&
+    isDayClosed(cMap, '2026-11-30') === false &&
+    isDayHandled(cMap, '2026-11-30') === true &&
+    dayRes?.targetDate === '2026-12-01';
+
+  if (ok) passed++;
+  else {
+    console.error('[FAIL] Part G-6 Day Close matrix failed', { d1, d2, d3, d4, d5, dayRes });
+    failed++;
+  }
+}
+
+// Part H-11: Auto-Elapsed Recording & Manual Past Task & Efficiency Exclusion
+{
+  const nowMs = new Date(2026, 11, 1, 16, 0, 0).getTime(); // 16:00 on 2026-12-01
+  const cards = [
+    { id: 'h-reg', date: '2026-12-01', text: 'Việc thường quá giờ', start: '10:00', end: '11:00', status: 'open', carryCount: 0, origin: 'planned' },
+    { id: 'h-started', date: '2026-12-01', text: 'Việc đã Play quá giờ', start: '13:00', end: '14:00', status: 'in_progress', carryCount: 0, origin: 'planned', extra: { startedAt: new Date(2026, 11, 1, 13, 12, 0).getTime() } },
+    { id: 'h-no-end', date: '2026-12-01', text: 'Việc không có giờ kết', start: '14:00', status: 'open', carryCount: 0, origin: 'planned' },
+    { id: 'h-result', date: '2026-12-01', text: 'Việc có DoD', start: '11:00', end: '12:00', status: 'open', carryCount: 0, origin: 'planned', extra: { taskEndType: 'until_done_pausable' }, dodChecklist: [{ id: 'd1', text: 'Gửi file', completed: false }] },
+    { id: 'h-tpl', date: '2026-12-01', text: 'Khung mẫu', start: '09:00', end: '10:00', status: 'open', carryCount: 0, origin: 'planned', isTemplateBlock: true },
+  ];
+  const autoRes = evaluateElapsedTasks(cards, nowMs, '2026-12-01', 20, 10, 'h-started');
+  const uReg = autoRes.updates.find(u => u.id === 'h-reg');
+  const uStart = autoRes.updates.find(u => u.id === 'h-started');
+  const uNoEnd = autoRes.updates.find(u => u.id === 'h-no-end');
+  const uRes = autoRes.updates.find(u => u.id === 'h-result');
+  const uTpl = autoRes.updates.find(u => u.id === 'h-tpl');
+
+  const mPast = evaluateManualPastTask({ date: '2026-12-01', start: '09:00', end: '09:30', todayStr: '2026-12-01', nowMins: 16 * 60 });
+  const mOngoing = evaluateManualPastTask({ date: '2026-12-01', start: '15:30', end: '16:30', todayStr: '2026-12-01', nowMins: 16 * 60 });
+
+  const eff = computeEstimationEfficiency([
+    { id: 'e1', estimatedMinutes: 60, actualMinutes: 60, status: 'done', goalId: 'g1' },
+    { id: 'e2', estimatedMinutes: 30, actualMinutes: 30, status: 'done', goalId: 'g1' },
+    { id: 'e3', estimatedMinutes: 45, actualMinutes: 45, status: 'done', goalId: 'g1' },
+    { id: 'e4', estimatedMinutes: 120, actualMinutes: 10, status: 'auto_done', isAutoElapsed: true, goalId: 'g1' },
+  ]);
+
+  const ok =
+    uReg?.patch.status === 'auto_done' && uReg?.patch.recordSource === 'auto_elapsed' &&
+    uStart?.patch.start === '13:12' && uStart?.patch.status === 'auto_done' &&
+    uNoEnd?.patch.end === '14:20' && uNoEnd?.patch.isDefaultEstimate === true &&
+    uRes?.patch.status === 'awaiting_confirm' &&
+    !uTpl && autoRes.clearedFocusId === true &&
+    mPast.kind === 'entirely_past' &&
+    mOngoing.kind === 'ongoing_from_past' &&
+    eff?.efficiencyPercent === 100;
+
+  if (ok) passed++;
+  else {
+    console.error('[FAIL] Part H-11 auto-elapsed / efficiency failed', { autoRes, mPast, mOngoing, eff });
+    failed++;
+  }
+}
+
+// Part C & Part F: Dedup 60s window & Mock Cleanup detector
+{
+  const nowMs = Date.now();
+  const list = [
+    { id: 'c1', date: '2026-12-01', text: 'Gọi khách hàng A', start: '10:00', status: 'open', carryCount: 0, origin: 'planned', createdAt: nowMs - 10_000, updatedAt: nowMs - 10_000 },
+    { id: 'c2', date: '2026-12-01', text: '  gọi   khách hàng a ', start: '10:00', status: 'open', carryCount: 0, origin: 'planned', goalId: 'g-1', createdAt: nowMs - 5_000, updatedAt: nowMs - 5_000 },
+    { id: 'dc-1', date: '2026-11-02', text: 'Thiết kế luồng "Có việc đột xuất" (Interruption Card) & Check-in', start: '09:00', end: '10:30', status: 'done', carryCount: 0, origin: 'planned' },
+  ];
+  const recentDup = findRecentDuplicateCard(list, { text: 'Gọi Khách Hàng A', date: '2026-12-01', start: '10:00' }, nowMs);
+  const groups = findDuplicateCardGroups(list);
+  const merged = buildMergedDuplicatePatch(list[0], list[1]);
+  const mockRep = detectRemainingMockData({ dailyCardItems: list, blocks: [], goals: [], inbox: [] });
+
+  const ok =
+    recentDup.isDuplicate === true &&
+    groups.length === 1 &&
+    merged.goalId === 'g-1' &&
+    isMockCard(list[2]) === true &&
+    mockRep.cards.length === 1;
+
+  if (ok) passed++;
+  else {
+    console.error('[FAIL] Part C / Part F dedup & mockCleanup failed', { recentDup, groups, merged, mockRep });
     failed++;
   }
 }

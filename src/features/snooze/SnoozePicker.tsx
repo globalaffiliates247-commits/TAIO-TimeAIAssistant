@@ -8,6 +8,7 @@ export interface SnoozeOption {
   type: 'minutes' | 'after_task' | 'specific_time' | 'tomorrow_morning' | 'drop' | 'defer_tomorrow';
   minutes?: number;
   timeStr?: string;
+  forDate?: string;
 }
 
 export interface SnoozePickerProps {

@@ -24,8 +24,17 @@ export interface LongTaskRecord {
   syncRunning: boolean;
 }
 
+export interface DiagnosticEvent {
+  id: string;
+  timestamp: string;
+  category: string;
+  detail: string;
+  version: string;
+}
+
 const ERROR_LOG_KEY = 'app_error_journal_v1';
 const LONGTASK_LOG_KEY = 'app_longtask_journal_v1';
+const DIAGNOSTIC_LOG_KEY = 'app_diagnostic_journal_v1';
 const MAX_LOG_ENTRIES = 20;
 
 let currentActiveTab = 'now';
@@ -100,9 +109,29 @@ export function logLongTask(durationMs: number) {
   } catch {}
 }
 
+export function getDiagnosticEvents(): DiagnosticEvent[] {
+  return getStorageItemSync<DiagnosticEvent[]>(DIAGNOSTIC_LOG_KEY, []);
+}
+
+export function logDiagnosticEvent(category: string, detail: string) {
+  try {
+    const entry: DiagnosticEvent = {
+      id: `diag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      category,
+      detail,
+      version: VERSION_LABEL,
+    };
+    const current = getDiagnosticEvents();
+    const next = [entry, ...current].slice(0, MAX_LOG_ENTRIES);
+    setStorageItemSync(DIAGNOSTIC_LOG_KEY, next);
+  } catch {}
+}
+
 export function formatErrorsForClipboard(): string {
   const errors = getRecentErrors();
-  if (errors.length === 0) {
+  const diags = getDiagnosticEvents();
+  if (errors.length === 0 && diags.length === 0) {
     return `[TAIO Error Log - Version ${VERSION_LABEL}]\nKhông có lỗi nào được ghi nhận.`;
   }
 
@@ -124,6 +153,13 @@ export function formatErrorsForClipboard(): string {
     }
     lines.push('');
   });
+
+  if (diags.length > 0) {
+    lines.push(`=== Nhật ký chẩn đoán gần đây (${diags.length}) ===`);
+    diags.forEach((d, idx) => {
+      lines.push(`#${idx + 1} | ${d.timestamp} | [${d.category}] ${d.detail}`);
+    });
+  }
 
   return lines.join('\n');
 }

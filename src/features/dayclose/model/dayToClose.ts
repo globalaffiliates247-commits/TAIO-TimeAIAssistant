@@ -1,7 +1,7 @@
-// TAIO Time App — Day to Close Determination (PRD v0.3.33 Part B)
-import type { DailyCardItem, TimeBlock } from '@/types';
-import { getDeviceCalendarDate, timeToMinutes } from '@/core/clock';
-import { isDayClosed, ClosedDaysMap } from './closedDays';
+// TAIO Time App — Day to Close Determination (PRD v0.3.33 Part B & v0.3.61 Part G)
+import type { DailyCardItem } from '../../../types/index.ts';
+import { getDeviceCalendarDate } from '../../../core/clock/index.ts';
+import { isDayHandled, type ClosedDaysMap } from './closedDays.ts';
 
 const VIETNAMESE_WEEKDAYS = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
 const ENGLISH_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -39,33 +39,62 @@ export interface DayToCloseResult {
   allDayItems: DailyCardItem[];
 }
 
+function buildResultForDate(dailyCardItems: DailyCardItem[], date: string, today: string): DayToCloseResult {
+  const allDayItems = dailyCardItems.filter(i => i.date === date && i.status !== 'dropped' && i.status !== 'carried');
+  const unfinishedItems = allDayItems.filter(
+    i => i.status !== 'done' && i.status !== 'auto_done'
+  );
+  return {
+    targetDate: date,
+    isPastDay: date < today,
+    hasUnfinishedTasks: unfinishedItems.length > 0,
+    unfinishedItems,
+    allDayItems,
+  };
+}
+
 /**
- * Finds the most relevant date to close:
- * Returns the nearest unclosed date (from today backwards) that has tasks.
+ * Finds the most relevant date to close (PRD v0.3.61 Part G4):
+ * - If `preferredDate` is supplied, ALWAYS honor it without recalculating!
+ * - If `nowMins < closeTargetMins` (before today's close window), prefer the nearest unclosed past day first!
+ * - Otherwise return nearest unclosed/unskipped date from today backwards that has items.
  */
 export function findDayToClose(
   dailyCardItems: DailyCardItem[],
   closedDays: ClosedDaysMap,
-  today: string = getDeviceCalendarDate()
+  today: string = getDeviceCalendarDate(),
+  options?: {
+    preferredDate?: string | null;
+    nowMins?: number;
+    closeTargetMins?: number;
+  }
 ): DayToCloseResult | null {
-  // Collect all distinct dates that have items
+  if (options?.preferredDate) {
+    return buildResultForDate(dailyCardItems, options.preferredDate, today);
+  }
+
   const datesWithItems = Array.from(
-    new Set(dailyCardItems.filter(i => i.status !== 'dropped').map(i => i.date))
+    new Set(dailyCardItems.filter(i => i.status !== 'dropped' && i.status !== 'carried').map(i => i.date))
   ).sort().reverse(); // newest first
 
-  // Look for the most recent date that has items and is not yet closed
+  const isBeforeEveningWindow =
+    typeof options?.nowMins === 'number' &&
+    typeof options?.closeTargetMins === 'number' &&
+    options.nowMins < options.closeTargetMins;
+
+  if (isBeforeEveningWindow) {
+    for (const date of datesWithItems) {
+      if (date >= today) continue;
+      if (!isDayHandled(closedDays, date)) {
+        return buildResultForDate(dailyCardItems, date, today);
+      }
+    }
+  }
+
   for (const date of datesWithItems) {
     if (date > today) continue; // Skip future dates
-    if (!isDayClosed(closedDays, date)) {
-      const allDayItems = dailyCardItems.filter(i => i.date === date && i.status !== 'dropped');
-      const unfinishedItems = allDayItems.filter(i => i.status !== 'done');
-      return {
-        targetDate: date,
-        isPastDay: date < today,
-        hasUnfinishedTasks: unfinishedItems.length > 0,
-        unfinishedItems,
-        allDayItems,
-      };
+    if (!isDayHandled(closedDays, date)) {
+      return buildResultForDate(dailyCardItems, date, today);
     }
   }
 
@@ -74,24 +103,19 @@ export function findDayToClose(
 
 /**
  * Determines whether the full Close Day modal should be automatically prompted.
- * PRD v0.3.33 Part B2:
- * 1. If targetDate is a past day: DO NOT auto-prompt full modal (morning StartDayCard handles it).
- * 2. If targetDate is today: only prompt in the evening (after last scheduled task ends, or within 2h of bedtime).
  */
 export function shouldAutoPromptCloseModal(
   targetDate: string,
   today: string,
   nowMinutes: number,
-  bedtimeMinutes: number = 22 * 60 + 30, // default 22:30
+  bedtimeMinutes: number = 22 * 60 + 30,
   lastScheduledEndMins?: number
 ): boolean {
   if (targetDate < today) {
-    // Past day: never auto-prompt full modal (Part B2 #4)
     return false;
   }
   if (targetDate > today) return false;
 
-  // For today: only prompt in the evening
   const eveningThreshold = Math.max(bedtimeMinutes - 120, lastScheduledEndMins ?? 20 * 60);
   return nowMinutes >= eveningThreshold;
 }

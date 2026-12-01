@@ -27,7 +27,7 @@ import {
   requestGeofencePermissionIfNeeded,
   subscribeGeofenceEvents,
 } from '../features/geofence';
-import { logAppError } from '../core/errorLogger';
+import { logAppError, logDiagnosticEvent } from '../core/errorLogger';
 import { computeGoalMetrics } from '../features/goals/goalMetrics';
 import { generateSuggestedMilestones } from '../features/goals/model/milestoneTemplates';
 import { getSeedData, type ProfessionRole } from '../features/onboarding/seeds';
@@ -40,7 +40,16 @@ import {
   TaioImportSummary,
   TaioExportV1,
   recordTombstone,
+  removeTombstone,
   loadTombstones,
+  isMockCard,
+  isMockBlock,
+  isMockGoal,
+  isMockInboxItem,
+  isMockList,
+  isMockListItem,
+  getAllMockSeedIds,
+  detectRemainingMockData,
 } from '../features/data-transfer';
 import { useSyncLoop } from '../features/sync/useSyncLoop';
 import i18n from '../i18n';
@@ -51,7 +60,16 @@ import {
   commitQuickLine,
   extendTask,
   snoozeScheduleEntry,
+  materializeTemplateAsDailyCard,
+  applyTemplateReplacementToBlocks,
+  evaluateElapsedTasks,
+  findRecentDuplicateCard,
+  buildMergedDuplicatePatch,
 } from '../features/tasks';
+import {
+  getDefaultTaskDurationMins,
+  setDefaultTaskDurationMins as persistDefaultTaskDurationMins,
+} from '../features/prefs';
 import type { SnoozeOption } from '../features/snooze';
 import type { ScheduledEvent, EventOccurrenceOverride } from '../domain/events';
 import {
@@ -81,6 +99,7 @@ import {
   ClosedDayRecord,
   ClosedDaysMap,
   isDayClosed as checkIsDayClosed,
+  isDayHandled as checkIsDayHandled,
   markDayClosed as applyMarkDayClosed,
   findDayToClose,
   getPreviousDay,
@@ -94,6 +113,7 @@ import {
   getFreeTimerRemainingSeconds,
   formatTimerSeconds,
   clockState,
+  resolveActiveTask,
 } from '../features/clock';
 import {
   isMotionTrackingEnabled,
@@ -272,13 +292,28 @@ interface AppContextType {
     status?: ItemStatus;
     parallelOf?: string;
     extra?: Record<string, unknown>;
+    recordSource?: 'user' | 'auto_elapsed' | 'manual_log';
+    isDefaultEstimate?: boolean;
+    allowDuplicate?: boolean;
   }) => string;
-  // v0.3.26 B34: the sticky day sheet edits Thẻ ngày items in place
-  updateDailyCardItem: (id: string, patch: Partial<DailyCardItem>) => void;
+  // v0.3.26 B34 & v0.3.61 J6: returns boolean indicating whether target item was found and updated
+  updateDailyCardItem: (id: string, patch: Partial<DailyCardItem>) => boolean;
   removeDailyCardItem: (id: string) => void;
   toggleDailyCardItem: (id: string) => void;
   carryOverItem: (id: string, action: 'tomorrow' | 'today' | 'leave' | 'drop', reason?: string) => void;
   moveDailyCardItemsToDate: (ids: string[], targetDate: string, options?: { silent?: boolean }) => void;
+  materializeTemplateBlock: (params: {
+    templateItem: DailyCardItem & { isTemplateBlock?: boolean };
+    date: string;
+    overrideText?: string;
+    overrideStart?: string;
+    overrideDurationMins?: number;
+    overrideStatus?: ItemStatus;
+    overrideExtra?: Record<string, unknown>;
+    silentUndo?: boolean;
+  }) => DailyCardItem;
+  mergeDuplicateCards: (keepId: string, dropId: string) => void;
+  purgeAllRemainingMockData: () => number;
 
   // PRD v0.3.45 Part A & E: Scheduled Events
   scheduledEvents: ScheduledEvent[];
@@ -485,8 +520,21 @@ interface AppContextType {
   snoozeBlock: (blockId: string, option: import('@/features/snooze').SnoozeOption) => void;
   dayClosed: boolean;
   closedDays: ClosedDaysMap;
-  markDayClosed: (date: string, method?: 'manual' | 'auto') => void;
+  markDayClosed: (date: string, method?: 'manual' | 'auto' | 'skipped') => void;
+  skipDayClose: (date: string) => void;
   isDayClosed: (date: string) => boolean;
+  focusTaskId: string | null;
+  setFocusTaskId: (id: string | null) => void;
+  defaultTaskDurationMins: number;
+  setDefaultTaskDurationMins: (mins: number) => void;
+  overtimeBannerBlock: TimeBlock | null;
+  dismissOvertimeBanner: (blockId: string) => void;
+  openFullCheckInForBlock: (b: TimeBlock, trigger?: 'schedule' | 'timer_end' | 'notification' | 'startup' | 'manual') => void;
+  checkInTriggerSource: string | null;
+  closeDayTargetDate: string | null;
+  openCloseDayModalForDate: (date?: string | null) => void;
+  pendingDayCloseReminders: Record<string, { at: string; date: string; updatedAt: number }>;
+  setPendingDayCloseReminders: React.Dispatch<React.SetStateAction<Record<string, { at: string; date: string; updatedAt: number }>>>;
   celebrationMsg: string | null;
   setCelebrationMsg: (msg: string | null) => void;
   // v0.3.17 B14: Toast / Top message notifications (Confirmation: 3s, 4s with Undo; Error: persistent & goes to bell list)
@@ -630,10 +678,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Modals
   const [interruptionModalOpen, setInterruptionModalOpen] = useState<boolean>(false);
   const [checkInModalOpen, setCheckInModalOpen] = useState<boolean>(false);
-  const [closeDayModalOpen, setCloseDayModalOpen] = useState<boolean>(false);
+  const [checkInTriggerSource, setCheckInTriggerSource] = useState<string | null>(null);
+  const [overtimeBannerBlock, setOvertimeBannerBlock] = useState<TimeBlock | null>(null);
+  const overtimePromptCountRef = useRef<Record<string, number>>({});
+  const [closeDayModalOpen, setCloseDayModalOpenState] = useState<boolean>(false);
+  const [closeDayTargetDate, setCloseDayTargetDate] = useState<string | null>(null);
+  const setCloseDayModalOpen = useCallback((val: boolean) => {
+    setCloseDayModalOpenState(val);
+    if (!val) setCloseDayTargetDate(null);
+  }, []);
+  const openCloseDayModalForDate = useCallback((date?: string | null) => {
+    setCloseDayTargetDate(date || null);
+    setCloseDayModalOpenState(true);
+  }, []);
+
   const [socialAuditModalOpen, setSocialAuditModalOpen] = useState<boolean>(false);
   const [bedtimePopoverOpen, setBedtimePopoverOpen] = useState<boolean>(false);
   const [checkInBlock, setCheckInBlock] = useState<TimeBlock | null>(null);
+
+  // PRD v0.3.61 Part I1: Active focus task ID (persisted & synced across windows)
+  const [focusTaskId, setFocusTaskIdState] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.localStorage.getItem('taio_focus_task_id') || null;
+    } catch {
+      return null;
+    }
+  });
+  const setFocusTaskId = useCallback((id: string | null) => {
+    setFocusTaskIdState(id);
+    if (typeof window !== 'undefined') {
+      try {
+        if (id) window.localStorage.setItem('taio_focus_task_id', id);
+        else window.localStorage.removeItem('taio_focus_task_id');
+      } catch {}
+    }
+    saveDurableState('focusTaskId', id, Date.now());
+    broadcastWindowBus('focusTaskId', { focusTaskId: id });
+  }, []);
+
+  // PRD v0.3.61 Part H2: User-configurable default task duration
+  const [defaultTaskDurationMins, setDefaultTaskDurationMinsState] = useState<number>(() => getDefaultTaskDurationMins());
+  const setDefaultTaskDurationMins = useCallback((mins: number) => {
+    const clamped = persistDefaultTaskDurationMins(mins);
+    setDefaultTaskDurationMinsState(clamped);
+    saveDurableState('defaultTaskDurationMins', clamped, Date.now());
+  }, []);
+
+  // PRD v0.3.61 Part G3: Separate reminders for past-date day close snoozes
+  const [pendingDayCloseReminders, setPendingDayCloseRemindersState] = useState<Record<string, { at: string; date: string; updatedAt: number }>>(() => {
+    if (typeof window === 'undefined') return {};
+    return getStorageItemSync('taio_pending_day_close_reminders', {});
+  });
+  const setPendingDayCloseReminders: React.Dispatch<React.SetStateAction<Record<string, { at: string; date: string; updatedAt: number }>>> = (updater) => {
+    setPendingDayCloseRemindersState(prev => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      setStorageItemSync('taio_pending_day_close_reminders', next);
+      saveDurableState('pendingDayCloseReminders', next, Date.now());
+      return next;
+    });
+  };
 
   const [closedDays, setClosedDays] = useState<ClosedDaysMap>({});
   const dayClosed = checkIsDayClosed(closedDays, getDeviceCalendarDate());
@@ -700,21 +804,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const markDayClosed = (date: string, method: 'manual' | 'auto' = 'manual') => {
+  const markDayClosed = useCallback((date: string, method: 'manual' | 'auto' | 'skipped' = 'manual') => {
     setClosedDays(prev => {
       const next = applyMarkDayClosed(prev, date, method);
       saveDurableState('closedDays', next, Date.now());
+      broadcastWindowBus('closedDays');
       return next;
     });
-    setDayCloseOverrides(prev => ({
-      ...prev,
-      [date]: {
-        ...(prev[date] || {}),
-        time: prev[date]?.time || dayCloseConfig.time || '21:30',
-        status: 'done',
-      },
-    }));
-  };
+    if (method !== 'skipped') {
+      setDayCloseOverrides(prev => ({
+        ...prev,
+        [date]: {
+          ...(prev[date] || {}),
+          time: prev[date]?.time || dayCloseConfig.time || '21:30',
+          status: 'done',
+        },
+      }));
+    }
+    setPendingDayCloseRemindersState(prev => {
+      if (!prev[date]) return prev;
+      const next = { ...prev };
+      delete next[date];
+      setStorageItemSync('taio_pending_day_close_reminders', next);
+      return next;
+    });
+  }, [dayCloseConfig.time]);
+
+  const skipDayClose = useCallback((date: string) => {
+    markDayClosed(date, 'skipped');
+  }, [markDayClosed]);
   const [celebrationMsg, setCelebrationMsgState] = useState<string | null>(null);
   const setCelebrationMsg = (msg: string | null) => {
     setCelebrationMsgState(msg);
@@ -762,17 +880,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ]);
       return;
     }
-    const durationMs = onUndo ? 6000 : 3000;
+    const durationMs = onUndo ? 10000 : 3000;
     setTimeout(() => {
       setToastMsg(prev => (prev === msg ? null : prev));
       setToastUndoAction(null);
     }, durationMs);
   };
 
-  // v0.3.1 B25 & v0.3.22 B31: Daily Card & Work Diary State (local device calendar date)
+  // v0.3.1 B25 & v0.3.22 B31 & v0.3.61 Part F1: Daily Card starts empty (sample mock never auto-seeded into real state)
   const todayDateStr = getDeviceCalendarDate();
   const [selectedCardDate, setSelectedCardDate] = useState<string>(todayDateStr);
-  const [dailyCardItems, setDailyCardItems] = useState<DailyCardItem[]>(INITIAL_DAILY_CARD_ITEMS);
+  const [dailyCardItems, setDailyCardItems] = useState<DailyCardItem[]>([]);
 
   // PRD v0.3.45 Part E: Scheduled Events state & durable storage
   const [scheduledEvents, setScheduledEvents] = useState<ScheduledEvent[]>(() => {
@@ -944,10 +1062,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
-  // v0.3.2 B26: Mini app Lists ("Danh sách")
-  const [lists, setLists] = useState<AppList[]>(INITIAL_LISTS);
-  const [listItems, setListItems] = useState<ListItem[]>(INITIAL_LIST_ITEMS);
-  const [activeListId, setActiveListId] = useState<string | null>(INITIAL_LISTS[0]?.id || null);
+  // v0.3.2 B26 & v0.3.61 Part F1: Mini app Lists start empty for real user state
+  const [lists, setLists] = useState<AppList[]>([]);
+  const [listItems, setListItems] = useState<ListItem[]>([]);
+  const [activeListId, setActiveListId] = useState<string | null>(null);
   const [isListsModalOpen, setIsListsModalOpen] = useState<boolean>(false);
 
   const createList = (name: string, type: ListType, tag?: string): string => {
@@ -1564,13 +1682,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     status?: ItemStatus;
     parallelOf?: string;
     extra?: Record<string, unknown>;
+    recordSource?: 'user' | 'auto_elapsed' | 'manual_log';
+    isDefaultEstimate?: boolean;
+    allowDuplicate?: boolean;
   }): string => {
+    const targetDate = item.date || selectedCardDate;
+    const nowTs = Date.now();
+
+    // PRD v0.3.61 Part C4: Guard against accidental duplicate creation within 60s
+    if (!item.allowDuplicate) {
+      const dupCheck = findRecentDuplicateCard(
+        dailyCardItemsRef.current,
+        { text: item.text, date: targetDate, start: item.start },
+        nowTs,
+        60_000
+      );
+      if (dupCheck.isDuplicate && dupCheck.existingItem) {
+        showToast(i18n.t('journal:dedup.alreadyExists', 'Việc này đã có'));
+        return dupCheck.existingItem.id;
+      }
+    }
+
     const goal = goals.find(g => g.id === item.goalId);
     const milestone = goal?.milestones?.find(m => m.id === item.milestoneId);
+    const deviceLabel = isNativePlatform ? nativePlatformName : (typeof navigator !== 'undefined' && navigator.platform ? navigator.platform : 'desktop');
     const newItem: DailyCardItem = {
-      id: `dc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `dc-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
       text: item.text,
-      date: item.date || selectedCardDate,
+      date: targetDate,
       goalId: item.goalId,
       goalName: item.goalName || goal?.name,
       milestoneId: item.milestoneId,
@@ -1581,21 +1720,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       parallelOf: item.parallelOf,
       carryCount: 0,
       origin: item.origin || 'planned',
+      recordSource: item.recordSource,
+      isDefaultEstimate: item.isDefaultEstimate,
+      createdAt: nowTs,
+      deviceSource: deviceLabel,
       displacedItemId: item.displacedItemId,
       displacedItemTitle: item.displacedItemTitle,
       displacedMinutes: item.displacedMinutes,
       extra: item.extra,
-      updatedAt: Date.now(),
+      updatedAt: nowTs,
     };
     setDailyCardItems(prev => {
       const next = [newItem, ...prev];
-      saveDurableState('dailyCardItems', next, Date.now());
+      saveDurableState('dailyCardItems', next, nowTs);
       return next;
     });
+    if (newItem.status === 'in_progress') {
+      setFocusTaskId(newItem.id);
+    }
     return newItem.id;
-  }, [goals, selectedCardDate]);
+  }, [goals, selectedCardDate, isNativePlatform, nativePlatformName, setFocusTaskId]);
 
-  const updateDailyCardItem = useCallback((id: string, patch: Partial<DailyCardItem>) => {
+  const updateDailyCardItem = useCallback((id: string, patch: Partial<DailyCardItem>): boolean => {
+    const exists = dailyCardItemsRef.current.some(it => it.id === id);
+    if (!exists) {
+      return false;
+    }
+    const nowTs = Date.now();
     setDailyCardItems(prev => {
       const next = prev.map(it => {
         if (it.id !== id) return it;
@@ -1603,32 +1754,194 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const mergedExtra = patch.extra !== undefined
           ? { ...(it.extra || {}), ...patch.extra }
           : it.extra;
-        const merged: DailyCardItem = { ...it, ...patch, extra: mergedExtra, updatedAt: Date.now() };
-        // PRD v0.3.36 Part A4 & v0.3.58 Part A3: Việc xong phải luôn có end; không dùng đồng hồ hôm nay cho việc ngày khác
-        if (merged.status === 'done' && merged.start && !merged.end) {
+        const merged: DailyCardItem = { ...it, ...patch, extra: mergedExtra, updatedAt: nowTs };
+        // PRD v0.3.36 Part A4 & v0.3.58 Part A3: Việc xong phải luôn có end
+        if ((merged.status === 'done' || merged.status === 'auto_done') && merged.start && !merged.end) {
           const startM = timeToMinutes(merged.start);
-          const estM = (typeof merged.extra?.estimateMins === 'number' ? merged.extra.estimateMins : 30);
+          const estM = (typeof merged.extra?.estimateMins === 'number' ? merged.extra.estimateMins : defaultTaskDurationMins);
           const frameEndM = startM + estM;
           const isItemToday = !merged.date || merged.date === getDeviceCalendarDate();
           const nowM = getDeviceTimeMinutes();
-          const resolvedEndM = (isItemToday && nowM >= startM && nowM <= frameEndM) ? nowM : frameEndM;
+          const resolvedEndM = (isItemToday && merged.status === 'done' && nowM >= startM && nowM <= frameEndM) ? nowM : frameEndM;
           merged.end = minutesToTime(resolvedEndM % 1440);
         }
         return merged;
       });
-      saveDurableState('dailyCardItems', next, Date.now());
+      saveDurableState('dailyCardItems', next, nowTs);
       return next;
     });
-  }, []);
+    if (
+      patch.status === 'done' ||
+      patch.status === 'dropped' ||
+      patch.status === 'left' ||
+      patch.status === 'carried' ||
+      patch.status === 'auto_done' ||
+      patch.status === 'awaiting_confirm'
+    ) {
+      setFocusTaskIdState(curFocus => {
+        if (curFocus === id) {
+          saveDurableState('focusTaskId', null, nowTs);
+          broadcastWindowBus('focusTaskId', { focusTaskId: null });
+          if (typeof window !== 'undefined') {
+            try { window.localStorage.removeItem('taio_focus_task_id'); } catch {}
+          }
+          return null;
+        }
+        return curFocus;
+      });
+    } else if (patch.status === 'in_progress') {
+      setFocusTaskId(id);
+    }
+    return true;
+  }, [defaultTaskDurationMins, setFocusTaskId]);
 
   const removeDailyCardItem = (id: string) => {
     recordTombstone(id);
+    if (focusTaskId === id) {
+      setFocusTaskId(null);
+    }
     setDailyCardItems(prev => {
       const next = prev.filter(it => it.id !== id);
       saveDurableState('dailyCardItems', next, Date.now());
       return next;
     });
   };
+
+  const materializeTemplateBlock = useCallback((params: {
+    templateItem: DailyCardItem & { isTemplateBlock?: boolean };
+    date: string;
+    overrideText?: string;
+    overrideStart?: string;
+    overrideDurationMins?: number;
+    overrideStatus?: ItemStatus;
+    overrideExtra?: Record<string, unknown>;
+    silentUndo?: boolean;
+  }): DailyCardItem => {
+    const { templateItem, date } = params;
+    const origBlock = blocks.find(b => b.id === templateItem.id);
+    const res = materializeTemplateAsDailyCard({
+      templateId: templateItem.id,
+      templateTitle: origBlock?.title || templateItem.text,
+      templateStart: origBlock?.startTime || templateItem.start,
+      templateEnd: origBlock?.endTime || templateItem.end,
+      templateEstimatedMinutes: origBlock?.estimatedMinutes,
+      templateType: origBlock?.type,
+      goalId: templateItem.goalId ?? origBlock?.goalId,
+      goalName: templateItem.goalName ?? origBlock?.goalName,
+      milestoneId: templateItem.milestoneId ?? origBlock?.milestoneId,
+      milestoneName: templateItem.milestoneName ?? origBlock?.milestoneName,
+      date,
+      overrideText: params.overrideText,
+      overrideStart: params.overrideStart,
+      overrideDurationMins: params.overrideDurationMins,
+      overrideStatus: params.overrideStatus,
+      overrideExtra: params.overrideExtra,
+      defaultDurationMins: defaultTaskDurationMins,
+    });
+
+    const newItem = res.newItem;
+    const nowTs = Date.now();
+    setDailyCardItems(prev => {
+      const next = [newItem, ...prev];
+      saveDurableState('dailyCardItems', next, nowTs);
+      return next;
+    });
+    setBlocks(prev => {
+      const next = applyTemplateReplacementToBlocks(prev, templateItem.id, date, newItem.id);
+      saveDurableState('blocks', next, nowTs);
+      return next;
+    });
+
+    if (newItem.status === 'in_progress') {
+      setFocusTaskId(newItem.id);
+    }
+
+    if (!params.silentUndo) {
+      showToast(
+        language === 'vi' ? 'Đã thêm vào việc hôm nay' : "Added to today's tasks",
+        () => {
+          const undoTs = Date.now();
+          recordTombstone(newItem.id, undoTs);
+          setDailyCardItems(prev => {
+            const next = prev.filter(it => it.id !== newItem.id);
+            saveDurableState('dailyCardItems', next, undoTs);
+            return next;
+          });
+          setBlocks(prev => {
+            const next = applyTemplateReplacementToBlocks(prev, templateItem.id, date, undefined);
+            saveDurableState('blocks', next, undoTs);
+            return next;
+          });
+        },
+        'confirmation',
+        language === 'vi' ? 'Hoàn tác' : 'Undo'
+      );
+    }
+    return newItem;
+  }, [blocks, defaultTaskDurationMins, language, setFocusTaskId]);
+
+  const mergeDuplicateCards = useCallback((keepId: string, dropId: string) => {
+    const keep = dailyCardItemsRef.current.find(i => i.id === keepId);
+    const drop = dailyCardItemsRef.current.find(i => i.id === dropId);
+    if (!keep || !drop) return;
+    const patch = buildMergedDuplicatePatch(keep, drop);
+    recordTombstone(dropId);
+    const nowTs = Date.now();
+    setDailyCardItems(prev => {
+      const next = prev
+        .filter(i => i.id !== dropId)
+        .map(i => (i.id === keepId ? { ...i, ...patch, updatedAt: nowTs } : i));
+      saveDurableState('dailyCardItems', next, nowTs);
+      return next;
+    });
+    showToast(language === 'vi' ? 'Đã gộp 2 việc trùng thành 1.' : 'Merged duplicate tasks.');
+  }, [language]);
+
+  const purgeAllRemainingMockData = useCallback((): number => {
+    const report = detectRemainingMockData({ dailyCardItems: dailyCardItemsRef.current, blocks, goals, inbox });
+    const nowTs = Date.now();
+    const cardIds = new Set(report.cards.map(c => c.id));
+    const blockIds = new Set(report.blocks.map(b => b.id));
+    const goalIds = new Set(report.goals.map(g => g.id));
+    const inboxIds = new Set(report.inbox.map(i => i.id));
+
+    [...cardIds, ...blockIds, ...goalIds, ...inboxIds, ...getAllMockSeedIds()].forEach(id => recordTombstone(id, nowTs));
+
+    if (cardIds.size > 0) {
+      setDailyCardItems(prev => {
+        const next = prev.filter(c => !cardIds.has(c.id) && !isMockCard(c));
+        saveDurableState('dailyCardItems', next, nowTs);
+        return next;
+      });
+    }
+    if (blockIds.size > 0) {
+      setBlocks(prev => {
+        const next = prev.filter(b => !blockIds.has(b.id) && !isMockBlock(b));
+        saveDurableState('blocks', next, nowTs);
+        return next;
+      });
+    }
+    if (goalIds.size > 0) {
+      setGoals(prev => {
+        const next = prev.filter(g => !goalIds.has(g.id));
+        saveDurableState('goals', next, nowTs);
+        return next;
+      });
+    }
+    if (inboxIds.size > 0) {
+      setInbox(prev => {
+        const next = prev.filter(i => !inboxIds.has(i.id));
+        saveDurableState('inbox', next, nowTs);
+        return next;
+      });
+    }
+    showToast(
+      language === 'vi'
+        ? `Đã xoá ${report.totalCount} dữ liệu mẫu cũ và ghi bia mộ vĩnh viễn.`
+        : `Purged ${report.totalCount} legacy mock items with permanent tombstones.`
+    );
+    return report.totalCount;
+  }, [blocks, goals, inbox, language]);
 
   const toggleDailyCardItem = (id: string) => {
     setDailyCardItems(prev => {
@@ -1688,6 +2001,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return {
           ...item,
           date: targetDate,
+          // PRD v0.3.61 Part C3: Carrying an in_progress task resets status to open (preserve other statuses)
+          ...(item.status === 'in_progress'
+            ? { status: 'open' as const, extra: { ...(item.extra || {}), startedAt: undefined } }
+            : {}),
           carryCount: (item.carryCount || 0) + 1,
           carriedFromId: item.carriedFromId || item.id,
           originalDate: item.originalDate || item.date,
@@ -1698,6 +2015,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       saveDurableState('dailyCardItems', next, nowTs);
       return next;
     });
+    if (focusTaskId && idSet.has(focusTaskId)) {
+      setFocusTaskId(null);
+    }
 
     if (!options?.silent) {
       const snapMap = new Map(snapshots.map(s => [s.id, s]));
@@ -1776,6 +2096,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return {
               ...item,
               date: targetDate,
+              // PRD v0.3.61 Part C3: Carrying an in_progress task resets status to open
+              ...(item.status === 'in_progress'
+                ? { status: 'open' as const, extra: { ...(item.extra || {}), startedAt: undefined } }
+                : {}),
               carryCount: (item.carryCount || 0) + 1,
               carriedFromId: item.carriedFromId || item.id,
               originalDate: item.originalDate || item.date,
@@ -2052,15 +2376,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else if (notif.targetAction === 'open_checkin') {
       const target = (notif.targetBlockId && scheduleBlocks.find(b => b.id === notif.targetBlockId)) || currentBlock || null;
       if (target) {
-        setCheckInBlock(target);
-        setCheckInModalOpen(true);
+        openFullCheckInForBlock(target, 'notification');
       }
     } else if (notif.targetAction === 'open_swipe') {
       setIsSwipeModalOpen(true);
     } else if (notif.targetAction === 'open_dayclose') {
-      const dayToClose = findDayToClose(dailyCardItems, closedDays);
+      const nowMins = getDeviceTimeMinutes();
+      const closeTargetMins = dayCloseConfig.enabled ? timeToMinutes(dayCloseConfig.time || '22:30') : 22 * 60 + 30;
+      const dayToClose = findDayToClose(dailyCardItems, closedDays, undefined, { nowMins, closeTargetMins });
       if (dayToClose) {
-        setCloseDayModalOpen(true);
+        openCloseDayModalForDate(dayToClose.targetDate);
       } else {
         setCelebrationMsg(language === 'vi' ? 'Hôm nay và các ngày trước đã khép xong!' : 'All days wrapped up!');
       }
@@ -2082,6 +2407,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setListItems([]);
     setInterruptions([]);
     setGaps([]);
+    setFocusTaskId(null);
+    setPendingDayCloseReminders({});
+    setOvertimeBannerBlock(null);
+    setCloseDayTargetDate(null);
     setIsProfileModalOpen(false);
     setHasServerBackupToRestore(!deleteServerCopy);
     setIsOnboarded(false);
@@ -2093,20 +2422,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const resolveServerBackupChoice = (choice: 'restore' | 'fresh') => {
-    if (choice === 'restore') {
-      setBlocks(INITIAL_BLOCKS);
-      setInbox(INITIAL_INBOX);
-      setDailyCardItems(INITIAL_DAILY_CARD_ITEMS);
-      setLists(INITIAL_LISTS);
-      setListItems(INITIAL_LIST_ITEMS);
-      setInterruptions(INITIAL_INTERRUPTIONS);
-      setGaps(INITIAL_GAPS);
-      saveDurableState('blocks', INITIAL_BLOCKS, Date.now());
-      saveDurableState('dailyCardItems', INITIAL_DAILY_CARD_ITEMS, Date.now());
-      showToast('Đã khôi phục dữ liệu cũ từ máy chủ.');
-    } else {
-      showToast('Đã bắt đầu mới. Bản sao cũ được lưu trữ 30 ngày trước khi xóa hẳn.');
-    }
+    // PRD v0.3.61 Part F1: Never populate legacy mock tables on restore/fresh start unless user picks seed
+    setBlocks([]);
+    setInbox([]);
+    setDailyCardItems([]);
+    setLists([]);
+    setListItems([]);
+    setInterruptions([]);
+    setGaps([]);
+    showToast(choice === 'restore'
+      ? 'Đã khôi phục dữ liệu từ máy chủ.'
+      : 'Đã bắt đầu mới. Bản sao cũ được lưu trữ 30 ngày trước khi xóa hẳn.');
     setHasServerBackupToRestore(false);
   };
 
@@ -2191,35 +2517,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
-  // PRD FIX v0.3.28 A1 & v0.3.34 A2.3 & v0.3.36 Part E: Unified schedule blocks with configurable day-close
+  // PRD FIX v0.3.28 A1 & v0.3.34 A2.3 & v0.3.36 Part E & v0.3.61 Part J: Unified schedule blocks
   const scheduleBlocks: TimeBlock[] = useMemo(() => {
-    return buildTodaySchedule(blocks, dailyCardItems, getDeviceCalendarDate(), dayCloseConfig, dayCloseOverrides);
-  }, [blocks, dailyCardItems, dayCloseConfig, dayCloseOverrides]);
+    return buildTodaySchedule(
+      blocks,
+      dailyCardItems,
+      getDeviceCalendarDate(),
+      dayCloseConfig,
+      dayCloseOverrides,
+      defaultTaskDurationMins
+    );
+  }, [blocks, dailyCardItems, dayCloseConfig, dayCloseOverrides, defaultTaskDurationMins]);
 
-  // Active current block (v0.3.34 Part A2.2 / v0.3.40 Part A3.3):
-  // "Việc hiện tại" chỉ là việc mà giờ hiện tại nằm trong khung (now >= start && now < end),
-  // hoặc việc người dùng đã chủ động bắt đầu. Ưu tiên việc thật người dùng lên kế hoạch trước khung cố định nền.
-  const nowMins = getDeviceTimeMinutes();
+  // PRD v0.3.61 Part I: Single source of truth for active task resolution
+  const activeResolution = useMemo(() => {
+    return resolveActiveTask(scheduleBlocks, focusTaskId, new Date(), dailyCardItems);
+  }, [scheduleBlocks, focusTaskId, dailyCardItems]);
+
   const currentBlock: TimeBlock | undefined = useMemo(() => {
-    const candidates = scheduleBlocks.filter(b => {
-      if (b.status === 'done' || b.status === 'dropped' || b.status === 'partly_done') return false;
-      const extra = (b.extra as Record<string, unknown> | undefined) || {};
-      const manuallyStartedAt = typeof extra.startedAt === 'number' ? extra.startedAt : undefined;
-      if (manuallyStartedAt && b.status === 'in_progress') {
-        const durationMins = b.estimatedMinutes || 30;
-        const elapsedMins = (Date.now() - manuallyStartedAt) / 60000;
-        if (elapsedMins >= 0 && elapsedMins < durationMins + 120) {
-          return true;
-        }
-      }
-      return computeBlockStatus(b, nowMins) === 'in_progress';
-    });
-
-    if (candidates.length === 0) return undefined;
-    // Prioritize active user card tasks over background template blocks
-    const realTask = candidates.find(b => !b.isTemplateBlock && b.blockKind !== 'ritual');
-    return realTask || candidates[0];
-  }, [scheduleBlocks, nowMins]);
+    if (activeResolution.activeTask && !activeResolution.isTemplateSuggestion) {
+      return activeResolution.activeTask;
+    }
+    return undefined;
+  }, [activeResolution]);
 
   // Sync remaining timer with in-progress block if running
   useEffect(() => {
@@ -2346,14 +2666,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             continue;
           }
 
-          // v0.3.40 Part C3.2: If user is actively running a task (Play button or real task in progress),
-          // routine fixed template blocks NEVER trigger alarm to interrupt them!
-          const anyTaskRunning = scheduleBlocks.some(other => {
-            if (other.id === b.id) return false;
-            const extraOther = (other.extra as Record<string, unknown> | undefined) || {};
-            return (extraOther.startedAt && other.status !== 'done' && other.status !== 'dropped') ||
-              (other.status === 'in_progress' && !other.isTemplateBlock);
-          });
+          // v0.3.40 Part C3.2 & v0.3.61 Part I: Use unified runningTasks check
+          const anyTaskRunning = activeResolution.runningTasks.some(other => other.id !== b.id);
           if (anyTaskRunning) {
             continue;
           }
@@ -2480,23 +2794,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const dismissedBlockId = activeAlarmState.blockId;
     setActiveAlarmState({ isActive: false });
 
-    // Part A5: When user dismisses prioritized alarm, switch mini clock to this block
+    // Part A5: When user dismisses prioritized alarm, switch mini clock to this block (from resolveActiveTask / clockState)
     if (dismissedBlockId && typeof window !== 'undefined') {
       const targetBlock = scheduleBlocks.find(b => b.id === dismissedBlockId);
       if (targetBlock) {
-        const nowD = new Date();
-        const startM = timeToMinutes(targetBlock.startTime);
-        const endM = timeToMinutes(targetBlock.endTime);
-        const startTs = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate(), Math.floor(startM / 60), startM % 60).getTime();
-        const endTs = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate(), Math.floor(endM / 60), endM % 60).getTime();
+        if (!targetBlock.isTemplateBlock && targetBlock.blockKind !== 'ritual') {
+          setFocusTaskId(targetBlock.id);
+        }
+        const st = clockState(scheduleBlocks, dayTemplate, new Date(), language, targetBlock.id, dailyCardItems);
         openClockWindowWithSync({
-          taskId: targetBlock.id,
-          title: targetBlock.title,
-          subtitle: targetBlock.goalName || 'Bắt đầu ngay',
-          mode: 'task',
-          startedAt: startTs,
-          endsAt: endTs,
+          taskId: st.block?.id || targetBlock.id,
+          title: st.title,
+          subtitle: st.subtitle,
+          mode: st.mode,
+          startedAt: st.startedAt,
+          endsAt: st.endsAt,
           lang: language,
+          isCountDown: st.isCountDown,
         });
       } else {
         openClockWindowWithSync();
@@ -2504,7 +2818,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const snoozeBlock = (blockId: string, option: SnoozeOption) => {
+  const snoozeBlock = (blockId: string, option: SnoozeOption, forDate?: string) => {
     return snoozeScheduleEntry(blockId, option, {
       updateDailyCardItem,
       setBlocks,
@@ -2514,6 +2828,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dayCloseConfig,
       dayCloseOverrides,
       setDayCloseOverrides,
+      setPendingDayCloseReminders,
+      onSkipPastDayClose: (date) => skipDayClose(date),
+      forDate,
       scheduleNativeNotification,
       showToast,
       language,
@@ -2550,16 +2867,109 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveAlarmState({ isActive: false });
   };
 
-  // Timer countdown ticker
+  // Helper to open full check-in modal with trigger logging (PRD v0.3.61 Part E9)
+  const openFullCheckInForBlock = useCallback((
+    b: TimeBlock,
+    trigger: 'schedule' | 'timer_end' | 'notification' | 'startup' | 'manual' = 'manual'
+  ) => {
+    const todayStr = getDeviceCalendarDate();
+    const withDate: TimeBlock = {
+      ...b,
+      date: b.date || todayStr,
+    };
+    setCheckInTriggerSource(trigger);
+    logDiagnosticEvent('check_in_open', `id=${b.id} trigger=${trigger} forDate=${withDate.date}`);
+    setCheckInBlock(withDate);
+    setCheckInModalOpen(true);
+    setOvertimeBannerBlock(prev => (prev?.id === b.id ? null : prev));
+  }, []);
+
+  const dismissOvertimeBanner = useCallback((blockId: string) => {
+    setOvertimeBannerBlock(prev => (prev?.id === blockId ? null : prev));
+  }, []);
+
+  // PRD v0.3.61 Part H1 & H7 & H9: Auto-elapsed recording + Non-blocking overtime banner
+  useEffect(() => {
+    if (!isHydratedRef.current) return;
+    const runElapsedAndOvertimeCheck = () => {
+      const nowMs = Date.now();
+      const todayStr = getDeviceCalendarDate();
+      const res = evaluateElapsedTasks(
+        dailyCardItemsRef.current,
+        nowMs,
+        todayStr,
+        defaultTaskDurationMins,
+        undefined,
+        focusTaskId
+      );
+      if (res.updates.length > 0) {
+        const updateMap = new Map(res.updates.map(u => [u.id, u.patch]));
+        setDailyCardItems(prev => {
+          const next = prev.map(it => {
+            const p = updateMap.get(it.id);
+            return p ? { ...it, ...p } : it;
+          });
+          saveDurableState('dailyCardItems', next, nowMs);
+          return next;
+        });
+        res.updates.forEach(u => {
+          setOvertimeBannerBlock(prev => (prev?.id === u.id ? null : prev));
+        });
+      }
+      if (res.clearedFocusId) {
+        setFocusTaskId(null);
+      }
+    };
+
+    runElapsedAndOvertimeCheck();
+    const timer = setInterval(runElapsedAndOvertimeCheck, 15000);
+    const onFocusOrVis = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        runElapsedAndOvertimeCheck();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVis);
+    document.addEventListener('visibilitychange', onFocusOrVis);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocusOrVis);
+      document.removeEventListener('visibilitychange', onFocusOrVis);
+    };
+  }, [defaultTaskDurationMins, focusTaskId, setFocusTaskId]);
+
+  // Timer countdown ticker (PRD v0.3.61 Part H7 & H9 & E3: non-blocking compact banner, max 2 prompts, no fake day-close on other rituals)
   useEffect(() => {
     let interval: any = null;
     if (isTimerRunning && timerMinutesRemaining > 0) {
       interval = setInterval(() => {
         setTimerMinutesRemaining(prev => {
           if (prev <= 1) {
-            if (currentBlock && !checkInModalOpen) {
-              setCheckInBlock(currentBlock);
-              setCheckInModalOpen(true);
+            if (currentBlock && !currentBlock.isTemplateBlock && currentBlock.blockKind !== 'ritual') {
+              const count = overtimePromptCountRef.current[currentBlock.id] || 0;
+              if (count < 2) {
+                overtimePromptCountRef.current[currentBlock.id] = count + 1;
+                const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+                const isTyping = activeEl && (
+                  activeEl.tagName === 'INPUT' ||
+                  activeEl.tagName === 'TEXTAREA' ||
+                  (activeEl as HTMLElement).isContentEditable
+                );
+                const isAppHidden = typeof document !== 'undefined' && document.hidden;
+
+                if (isAppHidden && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+                  try {
+                    new Notification('TAIO Time · Hết giờ', {
+                      body: `"${currentBlock.title}" đã hết khung giờ — Xong chưa?`,
+                    });
+                  } catch {}
+                }
+
+                // Only set non-blocking compact overtime banner (never full-screen overlay when typing or focused elsewhere!)
+                if (!isTyping && (!focusTaskId || focusTaskId === currentBlock.id)) {
+                  logDiagnosticEvent('overtime_banner', `id=${currentBlock.id} trigger=timer_end count=${count + 1}`);
+                  setOvertimeBannerBlock({ ...currentBlock, date: currentBlock.date || getDeviceCalendarDate() });
+                }
+              }
             }
             return 0;
           }
@@ -2568,16 +2978,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }, 60000);
     }
     return () => clearInterval(interval);
-  }, [isTimerRunning, timerMinutesRemaining, currentBlock, checkInModalOpen]);
+  }, [isTimerRunning, timerMinutesRemaining, currentBlock, focusTaskId]);
 
-  // v0.3.34 Part A2.3 & v0.3.36 Part D-E: Automatic reminder for day close at configured or snoozed time
-  const lastDayCloseAlertRef = useRef<string>('');
+  // PRD v0.3.61 Part E1-E4 & G: Day Close reminder window [closeTargetMins, bedtimeMins], auto-close overnight/post-bedtime/wake
+  const lastDayCloseAlertRef = useRef<string>(
+    typeof window !== 'undefined' ? getStorageItemSync<string>('taio_last_day_close_alert_key', '') : ''
+  );
   useEffect(() => {
-    if (!dayCloseConfig.enabled) return;
-    const interval = setInterval(() => {
+    const bedtimeStr = profile.personalAnchors?.windDownTime || '23:00';
+    const [bh, bm] = bedtimeStr.split(':').map(Number);
+    const bedtimeMins = (bh || 23) * 60 + (bm || 0);
+
+    const checkDayCloseState = () => {
       const nowM = getDeviceTimeMinutes();
       const todayDateStr = getDeviceCalendarDate();
-      if (checkIsDayClosed(closedDays, todayDateStr)) return;
+
+      // E1: If day-close modal is currently open, auto-close if its forDate !== today OR past bedtime
+      if (checkInModalOpen && checkInBlock?.id === 'b-user-dayclose') {
+        const promptForDate = checkInBlock.date || todayDateStr;
+        const pastBedtime = nowM >= bedtimeMins;
+        if (promptForDate !== todayDateStr || pastBedtime) {
+          logDiagnosticEvent('dayclose_autoclose', `forDate=${promptForDate} today=${todayDateStr} nowM=${nowM} bedtimeM=${bedtimeMins}`);
+          setCheckInModalOpen(false);
+          setCheckInBlock(null);
+          return;
+        }
+      }
+
+      if (!dayCloseConfig.enabled) return;
+      if (checkIsDayHandled(closedDays, todayDateStr)) return;
       if (checkInModalOpen || closeDayModalOpen) return;
 
       const todayOverride = dayCloseOverrides?.[todayDateStr];
@@ -2589,16 +3018,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const dayOfWeek = new Date().getDay();
       if (!(dayCloseConfig.activeDays || []).includes(dayOfWeek)) return;
 
-      // Fires when nowM is within [closeTargetMins, closeTargetMins + 5]
-      // Alert key incorporates effective time so if user snoozes, it re-alerts at new snoozed time!
+      // E4: Wider window from closeTargetMins up to bedtimeMins, fired ONCE per alertKey
       const alertKey = `${todayDateStr}_${effectiveTime}`;
-      if (nowM >= closeTargetMins && nowM < closeTargetMins + 5) {
+      if (nowM >= closeTargetMins && nowM < bedtimeMins) {
         if (lastDayCloseAlertRef.current !== alertKey) {
           lastDayCloseAlertRef.current = alertKey;
+          setStorageItemSync('taio_last_day_close_alert_key', alertKey);
           const dur = todayOverride?.durationMins || dayCloseConfig.durationMins || 15;
-          const closeBlock = scheduleBlocks.find(b => b.id === 'b-user-dayclose') || {
+          const closeBlock: TimeBlock = scheduleBlocks.find(b => b.id === 'b-user-dayclose') || {
             id: 'b-user-dayclose',
             title: 'Khép lại hôm nay',
+            date: todayDateStr,
             startTime: effectiveTime,
             endTime: todayOverride?.endTime || minutesToTime((closeTargetMins + dur) % 1440),
             type: 'planning' as const,
@@ -2610,13 +3040,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             snoozeCount: todayOverride?.count || 0,
             snoozeHistory: todayOverride?.history || [],
           };
-          setCheckInBlock(closeBlock);
-          setCheckInModalOpen(true);
+          openFullCheckInForBlock({ ...closeBlock, date: todayDateStr }, 'schedule');
         }
       }
-    }, 10000);
-    return () => clearInterval(interval);
-  }, [dayCloseConfig, dayCloseOverrides, closedDays, checkInModalOpen, closeDayModalOpen, scheduleBlocks]);
+    };
+
+    checkDayCloseState();
+    const interval = setInterval(checkDayCloseState, 10000);
+    const onWakeOrFocus = () => checkDayCloseState();
+    window.addEventListener('focus', onWakeOrFocus);
+    document.addEventListener('visibilitychange', onWakeOrFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onWakeOrFocus);
+      document.removeEventListener('visibilitychange', onWakeOrFocus);
+    };
+  }, [dayCloseConfig, dayCloseOverrides, closedDays, checkInModalOpen, checkInBlock, closeDayModalOpen, scheduleBlocks, profile.personalAnchors?.windDownTime, openFullCheckInForBlock]);
 
   // Interruption submission
   const handleInterruptionSubmit = ({
@@ -2756,7 +3195,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // PRD v0.3.33 Part F2.1: Dual-tasking (1 main task + 1 side task maximum)
       const todayStr = getDeviceCalendarDate();
       const currentNowMins = getDeviceTimeMinutes();
-      const activeRunningCount = scheduleBlocks.filter(b => computeBlockStatus(b, currentNowMins) === 'in_progress').length;
+      const activeRunningCount = activeResolution.runningTasks.length;
       if (activeRunningCount >= 2) {
         // Third task: user must end one or move to basket
         const newInboxItem: InboxItem = {
@@ -3057,8 +3496,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const handleCloseDay = (tomorrowTask: string, targetDateToClose?: string) => {
     const actualBedtime = getDeviceTimeString();
     const todayDate = getDeviceCalendarDate();
-    const targetDate = targetDateToClose || todayDate;
+    const targetDate = targetDateToClose || closeDayTargetDate || todayDate;
     const nowTs = Date.now();
+    const prevClosedDaysSnapshot = closedDays;
+    const prevCardsSnapshot = dailyCardItems;
+
+    const nowMins = getDeviceTimeMinutes();
+    const closeTargetMins = dayCloseConfig.enabled ? timeToMinutes(dayCloseConfig.time || '22:30') : 22 * 60 + 30;
+    const isEarlyTodayClose = targetDate === todayDate && nowMins < closeTargetMins;
 
     setClosedDays(prev => {
       const next = applyMarkDayClosed(prev, targetDate, 'manual');
@@ -3085,6 +3530,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     setCloseDayModalOpen(false);
+    setCloseDayTargetDate(null);
+    if (isEarlyTodayClose) {
+      showToast(
+        language === 'vi'
+          ? `Đã khép sớm ngày ${targetDate} lúc ${actualBedtime}.`
+          : `Closed ${targetDate} early at ${actualBedtime}.`,
+        () => {
+          const revertTs = Date.now();
+          setClosedDays(prevClosedDaysSnapshot);
+          saveDurableState('closedDays', prevClosedDaysSnapshot, revertTs);
+          setDailyCardItems(prevCardsSnapshot);
+          saveDurableState('dailyCardItems', prevCardsSnapshot, revertTs);
+        }
+      );
+    }
     setCelebrationMsg(
       language === 'vi' 
         ? `Đã khép ngày ${targetDate} lúc ${actualBedtime}! ${tomorrowTask.trim() ? `Việc quan trọng: "${tomorrowTask}". ` : ''}Hãy nghỉ ngơi trọn vẹn!` 
@@ -3162,6 +3622,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         savedImportedDays,
         savedClosedDays,
         savedThemeMode,
+        savedFocusTaskId,
+        savedDefaultTaskDurationMins,
+        savedPendingDayCloseReminders,
       ] = await Promise.all([
         loadDurableState<TimeBlock[]>('blocks'),
         loadDurableState<DailyCardItem[]>('dailyCardItems'),
@@ -3181,47 +3644,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loadDurableState<ExportedDayRecord[]>('importedDays'),
         loadDurableState<ClosedDaysMap>('closedDays'),
         loadDurableState<ThemeMode>('themeMode'),
+        loadDurableState<string | null>('focusTaskId'),
+        loadDurableState<number>('defaultTaskDurationMins'),
+        loadDurableState<Record<string, { at: string; date: string; updatedAt: number }>>('pendingDayCloseReminders'),
       ]);
 
       if (cancelled) return;
 
       const initialBlockMap = new Map(INITIAL_BLOCKS.map(b => [b.id, b]));
       const initialGoalMap = new Map(INITIAL_GOALS.map(g => [g.id, g]));
-      const initialCardMap = new Map(INITIAL_DAILY_CARD_ITEMS.map(c => [c.id, c]));
       const tombstoneIds = new Set(loadTombstones().map(t => t.id));
-      const initialInboxTitles = new Set(INITIAL_INBOX.map(i => i.title));
-      let purgedMockInboxCount = 0;
+      let purgedMockCount = 0;
 
-      // FIX v0.3.34 Part A2.1 & v0.3.36 Part E & v0.3.57 Part J: Purge mock cards dc-1..dc-9, unmodified INITIAL_DAILY_CARD_ITEMS,
-      // tombstones, and orphaned mock items at 16:00
+      // PRD v0.3.61 Part F: Use single shared isMockCard predicate + tombstones across all saved cards
       let cards = (savedDailyCards?.value || []).filter(c => {
         if (tombstoneIds.has(c.id)) return false;
-        if (initialInboxTitles.has(c.text) && (c.start === '16:00' || !c.start)) {
+        if (isMockCard(c)) {
           recordTombstone(c.id);
-          purgedMockInboxCount++;
+          purgedMockCount++;
           return false;
         }
-        if (c.id === 'dc-migrated-b-ritual-close' || c.id === 'b-ritual-close' || c.text?.includes('Đóng ngày làm việc')) return false;
-        const initCard = initialCardMap.get(c.id);
-        if (initCard) {
-          const isModified = c.text !== initCard.text || c.start !== initCard.start || c.end !== initCard.end;
-          if (!isModified) return false;
-        }
-        if (/^dc-[1-9]$/.test(c.id)) return false;
-        if (c.id === 'dc-migrated-b-10' || c.id.startsWith('dc-migrated-b-')) {
-          const origId = c.id.replace('dc-migrated-', '');
-          const initB = initialBlockMap.get(origId);
-          if (initB) {
-            const isModified = c.text !== initB.title || c.start !== initB.startTime;
-            if (!isModified) return false;
-          }
-        }
-        if (c.text === 'Dọn dẹp hòm thư và hủy đăng ký các bản tin cũ' && c.start === '20:00') return false;
         return true;
       });
 
-      if (purgedMockInboxCount > 0) {
-        console.warn(`[v0.3.57 Part J] Purged ${purgedMockInboxCount} orphaned mock inbox items at 16:00 and recorded tombstones.`);
+      if (purgedMockCount > 0) {
+        logDiagnosticEvent('mock-cleanup', `Purged ${purgedMockCount} legacy mock card(s) and recorded tombstones on hydrate.`);
       }
 
       if (savedBlocks?.value) {
@@ -3239,28 +3686,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               time: start,
               durationMins: dur,
             };
-            if (typeof window !== 'undefined') {
-              window.localStorage.setItem('taio_day_close_config', JSON.stringify(next));
-            }
+            setStorageItemSync('taio_day_close_config', next);
             saveDurableState('dayCloseConfig', next, Date.now());
             return next;
           });
         }
 
-        // FIX v0.3.34 Part A2.1 & v0.3.36 Part E: Purge any block matching INITIAL_BLOCKS by ID unless user modified title or time,
-        // and eliminate b-ritual-close so only single b-user-dayclose exists.
+        // FIX v0.3.34 Part A2.1 & v0.3.61 Part F: Purge any block matching isMockBlock + tombstones
         const nowMins = getDeviceTimeMinutes();
         const rawBlocks = savedBlocks.value.filter(b => {
           if (tombstoneIds.has(b.id)) return false;
-          if (b.id === 'b-ritual-close' || b.title?.includes('Đóng ngày làm việc')) return false;
+          if (isMockBlock(b)) {
+            recordTombstone(b.id);
+            return false;
+          }
           const initB = initialBlockMap.get(b.id);
           if (!initB) return true;
-          const isModified = b.title !== initB.title || b.startTime !== initB.startTime || b.endTime !== initB.endTime;
-          return isModified;
+          return b.title !== initB.title || b.startTime !== initB.startTime || b.endTime !== initB.endTime;
         });
 
         const templateBlocks: TimeBlock[] = [];
-        let didMigrate = false;
         let migratedBlockCount = 0;
         const todayStr = getDeviceCalendarDate();
 
@@ -3283,9 +3728,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } else {
             const alreadyExists = cards.some(c => c.text === b.title && c.start === b.startTime);
             if (!alreadyExists && !b.id.startsWith('dc-')) {
-              didMigrate = true;
               migratedBlockCount++;
-              cards.push({
+              const candidate: DailyCardItem = {
                 id: `dc-migrated-${b.id}`,
                 date: b.date || b.statusDate || b.deadline?.slice(0, 10) || todayStr,
                 text: b.title,
@@ -3306,13 +3750,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   taskEndType: b.taskEndType,
                 },
                 updatedAt: b.updatedAt || Date.now(),
-              });
+              };
+              if (!isMockCard(candidate) && !tombstoneIds.has(candidate.id)) {
+                cards.push(candidate);
+              }
             }
           }
         }
 
         if (migratedBlockCount > 0) {
-          console.warn(`[v0.3.56 migration] Migrated ${migratedBlockCount} legacy blocks with date field.`);
+          logDiagnosticEvent('migration', `Migrated ${migratedBlockCount} legacy block(s).`);
         }
 
         setBlocks(templateBlocks);
@@ -3320,13 +3767,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveDurableState('dailyCardItems', cards, Date.now());
       }
 
-      // PRD v0.3.36 Part A4: Backfill missing end for done items
+      // PRD v0.3.36 Part A4 & v0.3.61 H2: Backfill missing end for done items using configured default
+      const estDefault = typeof savedDefaultTaskDurationMins?.value === 'number'
+        ? savedDefaultTaskDurationMins.value
+        : defaultTaskDurationMins;
       let didBackfillEnd = false;
       cards = cards.map(c => {
         if (c.status === 'done' && c.start && !c.end) {
           didBackfillEnd = true;
           const startM = timeToMinutes(c.start);
-          const estM = (typeof c.extra?.estimateMins === 'number' ? c.extra.estimateMins : 30);
+          const estM = (typeof c.extra?.estimateMins === 'number' ? c.extra.estimateMins : estDefault);
           return {
             ...c,
             end: minutesToTime((startM + estM) % 1440),
@@ -3341,31 +3791,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setDailyCardItems(cards);
 
       if (savedInbox?.value) {
-        const initialInboxMap = new Map(INITIAL_INBOX.map(i => [i.id, i]));
         const cleanedInbox = savedInbox.value.filter(item => {
-          if (tombstoneIds.has(item.id)) return false;
-          const init = initialInboxMap.get(item.id);
-          if (!init) return true;
-          return item.title !== init.title || item.estimatedMinutes !== init.estimatedMinutes;
+          if (tombstoneIds.has(item.id) || isMockInboxItem(item)) {
+            if (isMockInboxItem(item)) recordTombstone(item.id);
+            return false;
+          }
+          return true;
         });
         setInbox(cleanedInbox);
-      } else if (!savedDailyCards?.value && !savedBlocks?.value && !savedGoals?.value) {
-        // Only seed initial inbox for a completely fresh account with no prior saved data
-        setInbox(INITIAL_INBOX);
-        saveDurableState('inbox', INITIAL_INBOX, Date.now());
       } else {
         setInbox([]);
       }
 
-      // FIX v0.3.34 Part A2.1 & v0.3.57 Part J: Purge unmodified sample goals & tombstones
+      // FIX v0.3.34 Part A2.1 & v0.3.61 Part F: Purge unmodified sample goals & tombstones
       if (savedGoals?.value) {
         const rawGoals = savedGoals.value;
         const cleanedGoals = rawGoals.filter(g => {
           if (tombstoneIds.has(g.id)) return false;
-          const initG = initialGoalMap.get(g.id);
-          if (!initG) return true; // user goal
-          const isModified = g.name !== initG.name || g.measurableResult !== initG.measurableResult || g.committedHours !== initG.committedHours;
           const hasRealTask = cards.some(c => c.goalId === g.id) || (savedInbox?.value || []).some(i => i.linkedGoalId === g.id);
+          if (isMockGoal(g, hasRealTask)) {
+            recordTombstone(g.id);
+            return false;
+          }
+          const initG = initialGoalMap.get(g.id);
+          if (!initG) return true;
+          const isModified = g.name !== initG.name || g.measurableResult !== initG.measurableResult || g.committedHours !== initG.committedHours;
           return isModified || hasRealTask;
         });
         setGoals(cleanedGoals);
@@ -3373,12 +3823,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         setGoals([]);
       }
-      const tombstoneList = Array.from(tombstoneIds);
       if (savedLists?.value) {
-        setLists(mergeCollectionsByUpdatedAt(savedLists.value, INITIAL_LISTS, tombstoneList));
+        const cleanedLists = savedLists.value.filter(l => {
+          if (tombstoneIds.has(l.id) || isMockList(l)) {
+            if (isMockList(l)) recordTombstone(l.id);
+            return false;
+          }
+          return true;
+        });
+        setLists(cleanedLists);
+      } else {
+        setLists([]);
       }
       if (savedListItems?.value) {
-        setListItems(mergeCollectionsByUpdatedAt(savedListItems.value, INITIAL_LIST_ITEMS, tombstoneList));
+        const cleanedListItems = savedListItems.value.filter(li => {
+          if (tombstoneIds.has(li.id) || isMockListItem(li)) {
+            if (isMockListItem(li)) recordTombstone(li.id);
+            return false;
+          }
+          return true;
+        });
+        setListItems(cleanedListItems);
+      } else {
+        setListItems([]);
+      }
+      if (savedFocusTaskId?.value !== undefined) {
+        setFocusTaskIdState(savedFocusTaskId.value);
+        setStorageItemSync('taio_focus_task_id', savedFocusTaskId.value);
+      }
+      if (typeof savedDefaultTaskDurationMins?.value === 'number') {
+        setDefaultTaskDurationMins(savedDefaultTaskDurationMins.value);
+      }
+      if (savedPendingDayCloseReminders?.value) {
+        setPendingDayCloseRemindersState(savedPendingDayCloseReminders.value);
+        setStorageItemSync('taio_pending_dayclose_reminders', savedPendingDayCloseReminders.value);
       }
       if (savedInterruptions?.value) {
         setInterruptions(savedInterruptions.value);
@@ -3517,7 +3995,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   item.id === activeId ? { ...item, updatedAt: Math.max(Number(item.updatedAt) || 0, Date.now()) } : item
                 );
               }
-              return mergeCollectionsByUpdatedAt(local, saved.value, deletedIds);
+              return mergeCollectionsByUpdatedAt(
+                local.filter(c => !isMockCard(c)),
+                saved.value.filter(c => !isMockCard(c)),
+                deletedIds
+              );
             });
           }
         } else if (msg.dataset === 'blocks') {
@@ -3552,6 +4034,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const saved = await loadDurableState<ClosedDaysMap>('closedDays');
           if (saved?.value) {
             setClosedDays(prev => ({ ...prev, ...saved.value }));
+          }
+        } else if (msg.dataset === 'focusTaskId') {
+          const saved = await loadDurableState<string | null>('focusTaskId');
+          if (saved?.value !== undefined) {
+            setFocusTaskIdState(saved.value);
+            setStorageItemSync('taio_focus_task_id', saved.value);
           }
         }
       } catch {}
@@ -4035,6 +4523,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Keep latest state in refs for IPC timer listeners without re-binding
   const currentBlockRef = useRef(currentBlock);
   currentBlockRef.current = currentBlock;
+  const activeResolutionRef = useRef(activeResolution);
+  activeResolutionRef.current = activeResolution;
   const scheduleBlocksRef = useRef(scheduleBlocks);
   scheduleBlocksRef.current = scheduleBlocks;
 
@@ -4064,9 +4554,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (bridge?.onTimerAction) {
       const unsub = bridge.onTimerAction((action: { type: string; minutes?: number; timerId?: string }) => {
         const todayStr = getDeviceCalendarDate();
-        const cur = (currentBlockRef.current && (!currentBlockRef.current.date || currentBlockRef.current.date === todayStr) && currentBlockRef.current.status === 'in_progress')
-          ? currentBlockRef.current
-          : scheduleBlocksRef.current.find(b => b.status === 'in_progress' && (!b.date || b.date === todayStr) && !b.isTemplateBlock && b.blockKind !== 'ritual');
+        const resolved = activeResolutionRef.current;
+        const cur = (resolved?.activeTask && !resolved.isTemplateSuggestion)
+          ? resolved.activeTask
+          : (currentBlockRef.current && (!currentBlockRef.current.date || currentBlockRef.current.date === todayStr) && currentBlockRef.current.status === 'in_progress'
+            ? currentBlockRef.current
+            : undefined);
         if (action.type === 'done') {
           if (cur) {
             markTaskDone(cur.id);
@@ -4115,6 +4608,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             extra: { startedAt: Date.now(), estimateMins: mins },
           };
           addDailyCardItem(newItem);
+          setFocusTaskId(newItem.id);
           bridge.updateTimer?.({
             taskId: newItem.id,
             title: newItem.text,
@@ -4188,7 +4682,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const syncTimer = () => {
       const now = new Date();
-      const st = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en');
+      const st = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en', focusTaskId, dailyCardItems);
       const targetGoal = st.block ? goals.find(g => g.id === st.block?.goalId) : undefined;
       const targetHours = targetGoal?.size === 'XS' ? 4 : targetGoal?.size === 'S' ? 10 : targetGoal?.size === 'L' ? 100 : targetGoal?.size === 'XL' ? 250 : 40;
       const spentTotalMins = (targetGoal?.actualMinutesTotal || 0);
@@ -4234,7 +4728,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncTimer();
     const ticker = setInterval(syncTimer, 2000);
     return () => clearInterval(ticker);
-  }, [scheduleBlocks, dayTemplate, language, goals, freeTimers]);
+  }, [scheduleBlocks, dayTemplate, language, goals, freeTimers, focusTaskId, dailyCardItems]);
 
   return (
     <AppContext.Provider value={{
@@ -4301,7 +4795,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dayClosed,
       closedDays,
       markDayClosed,
+      skipDayClose,
       isDayClosed: (d: string) => checkIsDayClosed(closedDays, d),
+      focusTaskId,
+      setFocusTaskId,
+      defaultTaskDurationMins,
+      setDefaultTaskDurationMins,
+      overtimeBannerBlock,
+      dismissOvertimeBanner,
+      openFullCheckInForBlock,
+      checkInTriggerSource,
+      closeDayTargetDate,
+      openCloseDayModalForDate,
+      pendingDayCloseReminders,
+      setPendingDayCloseReminders,
       celebrationMsg,
       setCelebrationMsg,
       toastMsg,
@@ -4365,6 +4872,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       removeDailyCardItem,
       carryOverItem,
       moveDailyCardItemsToDate,
+      materializeTemplateBlock,
+      mergeDuplicateCards,
+      purgeAllRemainingMockData,
       scheduledEvents,
       addScheduledEvent,
       updateScheduledEvent,

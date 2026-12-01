@@ -1,10 +1,13 @@
 'use client';
 // PRD v0.3.37 Part G1: Modular Data Settings Panel (Sync, Import/Export, Reset)
 // Exclusively hosted within tab "Kết nối TAIO" (under "Đồng bộ và dữ liệu").
-import React, { useState } from 'react';
-import { Trash2, AlertTriangle } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { Trash2, AlertTriangle, Copy, ShieldAlert } from 'lucide-react';
+import { useApp } from '@/context/AppContext';
 import { SyncSection } from '../sync/ui/SyncSection';
 import { DataImportSection } from '../data-transfer';
+import { detectRemainingMockData } from '../data-transfer/model/mockCleanup';
+import { findDuplicateCardGroups, getCardCreationMs } from '@/features/tasks';
 import { Goal } from '@/types';
 import { TaioImportSummary } from '../data-transfer/model/taioExportV1';
 import { useT } from '@/i18n/useT';
@@ -36,9 +39,23 @@ export const DataSettingsPanel: React.FC<DataSettingsPanelProps> = ({
   hasSeededData,
 }) => {
   const { t } = useT();
+  const { dailyCardItems, blocks, goals, inbox, mergeDuplicateCards, purgeAllRemainingMockData } = useApp();
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleteServerCopy, setDeleteServerCopy] = useState(false);
+
+  const duplicateGroups = useMemo(() => findDuplicateCardGroups(dailyCardItems), [dailyCardItems]);
+  const remainingMock = useMemo(
+    () => detectRemainingMockData({ dailyCardItems, blocks, goals, inbox }),
+    [dailyCardItems, blocks, goals, inbox]
+  );
+
+  const fmtMetaTime = (ms?: number | string) => {
+    if (!ms) return '—';
+    const ts = typeof ms === 'number' ? ms : Date.parse(ms);
+    if (!ts || Number.isNaN(ts)) return '—';
+    return new Date(ts).toLocaleString();
+  };
 
   return (
     <div className="pt-4 border-t border-slate-200 space-y-4">
@@ -62,6 +79,90 @@ export const DataSettingsPanel: React.FC<DataSettingsPanelProps> = ({
         onImport={importTaioData}
         onExportJson={exportTaioJsonV1}
       />
+
+      {/* 2b. PRD v0.3.61 Part C5: Duplicate Tasks Inspector */}
+      {duplicateGroups.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-blue-950 flex items-center gap-1.5">
+              <Copy className="w-3.5 h-3.5 text-blue-600" />
+              <span>{t('settings.duplicateInspectorTitle', 'Kiểm tra & gộp việc trùng')}</span>
+            </span>
+            <span className="text-[10px] text-blue-800 bg-blue-100 px-2 py-0.5 rounded-full font-semibold">
+              {t('settings.duplicateGroupCount', {
+                count: duplicateGroups.length,
+                defaultValue: `${duplicateGroups.length} nhóm trùng`,
+              })}
+            </span>
+          </div>
+          <div className="space-y-2 max-h-64 overflow-y-auto">
+            {duplicateGroups.map(group => {
+              const first = group.items[0];
+              const second = group.items[1];
+              return (
+                <div key={group.key} className="p-2.5 rounded-xl bg-white border border-blue-200/80 text-xs space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 truncate">{group.text}</p>
+                      <p className="text-[10.5px] text-slate-500">
+                        {group.date}{group.start ? ` · ${group.start}` : ''} ({group.items.length})
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => mergeDuplicateCards(first.id, second.id)}
+                      className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] shrink-0 cursor-pointer"
+                    >
+                      {t('settings.mergePairBtn', 'Gộp cặp này')}
+                    </button>
+                  </div>
+                  <div className="text-[10px] text-slate-500 space-y-0.5 border-t border-slate-100 pt-1">
+                    {group.items.map(it => (
+                      <div key={it.id} className="flex items-center justify-between gap-2">
+                        <span className="font-mono truncate">{it.id}</span>
+                        <span className="shrink-0">
+                          {fmtMetaTime(getCardCreationMs(it) || it.updatedAt)} · {it.deviceSource || 'local'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 2c. PRD v0.3.61 Part F5: Legacy Mock Data Detector & Tombstone Cleanup */}
+      {remainingMock.totalCount > 0 && (
+        <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
+              <span>{t('settings.legacyMockTitle', 'Phát hiện dữ liệu mẫu cũ')}</span>
+            </span>
+            <span className="text-[10px] text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full font-semibold">
+              {remainingMock.totalCount}
+            </span>
+          </div>
+          <p className="text-[11px] text-amber-900">
+            {t('settings.legacyMockDesc', {
+              cards: remainingMock.cards.length,
+              blocks: remainingMock.blocks.length,
+              goals: remainingMock.goals.length,
+              inbox: remainingMock.inbox.length,
+              defaultValue: `Thẻ ngày: ${remainingMock.cards.length} · Khối giờ: ${remainingMock.blocks.length} · Mục tiêu: ${remainingMock.goals.length} · Rổ việc: ${remainingMock.inbox.length}`,
+            })}
+          </p>
+          <button
+            type="button"
+            onClick={() => purgeAllRemainingMockData()}
+            className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs cursor-pointer"
+          >
+            {t('settings.purgeLegacyMockBtn', 'Xoá hết & ghi bia mộ')}
+          </button>
+        </div>
+      )}
 
       {/* 3. Remaining sample data (if any) */}
       {remainingSampleGoals && remainingSampleGoals.length > 0 && (

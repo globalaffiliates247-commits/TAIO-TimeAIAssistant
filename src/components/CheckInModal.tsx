@@ -13,9 +13,12 @@ import {
 import { TimeboxEndCard, ResultEndCard } from '@/features/checkin';
 import { SnoozePicker, type SnoozeOption } from '@/features/snooze';
 import { updateScheduleEntry } from '@/features/tasks';
+import { evaluateDayClosePromptAction, formatDayCloseTitle } from '@/features/dayclose';
+import { useT } from '@/i18n/useT';
 import { getDeviceCalendarDate, getDeviceTimeMinutes, timeToMinutes, minutesToTime } from '@/core/clock';
 
 export const CheckInModal: React.FC = () => {
+  const { t } = useT();
   const { 
     checkInModalOpen, 
     setCheckInModalOpen, 
@@ -26,49 +29,101 @@ export const CheckInModal: React.FC = () => {
     updateDailyCardItem,
     setBlocks,
     setCloseDayModalOpen,
+    openCloseDayModalForDate,
     setInboxModalOpen,
     currentBlock,
     language,
     showToast,
     setIsProfileModalOpen,
     snoozeBlock,
+    skipDayClose,
     dayCloseOverrides,
+    dayCloseConfig,
+    profile,
   } = useApp();
 
   const [isSnoozePickerOpen, setIsSnoozePickerOpen] = useState(false);
+  const [earlyConfirmOpen, setEarlyConfirmOpen] = useState(false);
 
   if (!checkInModalOpen || !checkInBlock) return null;
 
   const todayStr = getDeviceCalendarDate();
-  const waitingTasks = dailyCardItems.filter(i => i.date === todayStr && i.status === 'open');
+  const forDate = checkInBlock.date || todayStr;
+  const isPastDayPrompt = forDate < todayStr;
+  const forDateTasks = dailyCardItems.filter(i => i.date === forDate && i.status !== 'dropped' && i.status !== 'carried');
+  const waitingTasks = forDateTasks.filter(i => i.status !== 'done' && i.status !== 'auto_done');
+  const doneCountForDate = forDateTasks.filter(i => i.status === 'done' || i.status === 'auto_done').length;
   const waitingCount = waitingTasks.length;
   const estMinutes = Math.max(2, Math.min(15, Math.ceil(waitingCount * 0.7) + 2));
 
-  const isDayClose = checkInBlock.blockKind === 'ritual' || checkInBlock.id === 'b-user-dayclose';
-  const todaySnoozeCount = isDayClose
-    ? (dayCloseOverrides?.[todayStr]?.count || checkInBlock.snoozeCount || 0)
+  const isDayCloseBlock = checkInBlock.id === 'b-user-dayclose' || checkInBlock.id === 'b-ritual-close';
+  const todaySnoozeCount = isDayCloseBlock
+    ? (dayCloseOverrides?.[forDate]?.count || checkInBlock.snoozeCount || 0)
     : (checkInBlock.snoozeCount || (checkInBlock as any).snoozeHistory?.length || 0);
 
   const handleSnoozeAction = (opt: SnoozeOption) => {
     setIsSnoozePickerOpen(false);
+    if (isDayCloseBlock) {
+      handleDayCloseDecision('snooze', opt);
+      return;
+    }
     snoozeBlock(checkInBlock.id, opt);
     setCheckInModalOpen(false);
   };
 
-  // Case 1: Ritual Block (v0.3.34 Part A2.3 - A2.6: Khép lại hôm nay)
-  if (checkInBlock.blockKind === 'ritual') {
+  const handleDayCloseDecision = (action: 'close_now' | 'snooze' | 'skip', opt?: SnoozeOption) => {
+    const nowMins = getDeviceTimeMinutes();
+    const closeTargetMins = dayCloseConfig.enabled ? timeToMinutes(dayCloseConfig.time || '22:30') : 21 * 60 + 30;
+    const bedtimeMins = timeToMinutes(profile?.personalAnchors?.windDownTime || '22:30');
+    const decision = evaluateDayClosePromptAction({
+      forDate,
+      today: todayStr,
+      nowMins,
+      closeTargetMins,
+      bedtimeMins,
+      action,
+    });
+
+    if (decision.askEarlyCloseConfirm) {
+      setEarlyConfirmOpen(true);
+      return;
+    }
+    if (decision.writeSnoozeToToday && opt) {
+      snoozeBlock(checkInBlock.id, { ...opt, forDate: todayStr });
+    } else if (decision.writeSnoozeToPastReminderDate && opt) {
+      snoozeBlock(checkInBlock.id, { ...opt, forDate: decision.writeSnoozeToPastReminderDate });
+    }
+    if (decision.markSkippedDate) {
+      skipDayClose(decision.markSkippedDate);
+    }
+    if (decision.closePromptModal) {
+      setIsSnoozePickerOpen(false);
+      setEarlyConfirmOpen(false);
+      setCheckInModalOpen(false);
+    }
+    if (decision.openCloseDayForDate) {
+      openCloseDayModalForDate(decision.openCloseDayForDate);
+    }
+  };
+
+  // Case 1: Only the Day Close block enters the "Khép lại ngày" flow (Part E2/E3/G1)
+  if (isDayCloseBlock) {
+    const promptTitle = isPastDayPrompt
+      ? formatDayCloseTitle(forDate, language === 'vi')
+      : t('dayclose.promptTodayTitle', 'Đến giờ khép lại hôm nay');
     return (
       <div className="fixed app-bottom-sheet-safe z-[100] bg-black/40 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4 animate-in fade-in duration-200">
         <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl w-full max-w-lg shadow-2xl p-6 text-slate-900 border-t border-orange-500/30 sm:border relative">
           <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
             <span className="text-[11px] font-bold uppercase tracking-wider text-orange-600 flex items-center gap-1.5">
               <CalendarCheck className="w-4 h-4" />
-              <span>{language === 'vi' ? 'Khép lại hôm nay' : 'Wrap up today'}</span>
+              <span>{formatDayCloseTitle(forDate, language === 'vi')}</span>
             </span>
             <button 
               onClick={() => {
                 setCheckInModalOpen(false);
                 setIsSnoozePickerOpen(false);
+                setEarlyConfirmOpen(false);
               }} 
               className="text-slate-400 hover:text-slate-700 transition-colors"
             >
@@ -80,12 +135,19 @@ export const CheckInModal: React.FC = () => {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-xl font-bold text-slate-900">
-                  {language === 'vi' ? 'Đến giờ khép lại hôm nay' : 'Time to wrap up today'}
+                  {promptTitle}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {language === 'vi' 
-                    ? `khoảng ${estMinutes} phút · ${waitingCount} việc đang chờ` 
-                    : `approx ${estMinutes} mins · ${waitingCount} open tasks`}
+                  {isPastDayPrompt
+                    ? t('dayclose.pastPromptSub', {
+                        count: waitingCount,
+                        defaultValue: `Nhắc từ hôm trước · còn ${waitingCount} việc dở`,
+                      })
+                    : t('dayclose.todayPromptSub', {
+                        mins: estMinutes,
+                        count: waitingCount,
+                        defaultValue: `khoảng ${estMinutes} phút · ${waitingCount} việc đang chờ`,
+                      })}
                 </p>
               </div>
               <button
@@ -95,22 +157,54 @@ export const CheckInModal: React.FC = () => {
                   setIsProfileModalOpen(true);
                 }}
                 className="text-[11px] text-amber-700 hover:text-amber-800 font-semibold hover:underline shrink-0"
-                title="Cài đặt giờ khép ngày"
+                title={t('dayclose.changeTimeTitle', 'Cài đặt giờ khép ngày')}
               >
-                {language === 'vi' ? 'Đổi giờ nhắc khép ngày' : 'Change time'}
+                {t('dayclose.changeTime', 'Đổi giờ nhắc khép ngày')}
               </button>
             </div>
 
             <p className="text-xs text-slate-700 leading-relaxed">
-              {language === 'vi'
-                ? 'Xem lại việc còn dở và chọn việc đầu tiên cho sáng mai, để tối nay nghỉ cho thảnh thơi.'
-                : 'Review open tasks and pick the first one for tomorrow, so you can relax tonight.'}
+              {t('dayclose.promptBody', 'Xem lại việc còn dở và chọn việc đầu tiên cho sáng mai, để tối nay nghỉ cho thảnh thơi.')}
             </p>
 
             <div className="p-3 rounded-2xl bg-slate-100/60 border border-slate-200/60 text-xs text-slate-700 flex items-center justify-between">
-              <span>{language === 'vi' ? 'Đã hoàn thành:' : 'Done:'} <strong>{dailyCardItems.filter(i => i.date === todayStr && i.status === 'done').length} việc</strong></span>
-              <span>{language === 'vi' ? 'Việc còn chờ:' : 'Waiting:'} <strong>{waitingCount} việc</strong></span>
+              <span>{t('dayclose.doneLabel', 'Đã hoàn thành:')} <strong>{doneCountForDate} {t('dayclose.tasksUnit', 'việc')}</strong></span>
+              <span>{t('dayclose.waitingLabel', 'Việc còn chờ:')} <strong>{waitingCount} {t('dayclose.tasksUnit', 'việc')}</strong></span>
             </div>
+
+            {earlyConfirmOpen && (
+              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-2 text-xs text-amber-950">
+                <p className="font-semibold">
+                  {t('dayclose.earlyPromptConfirm', {
+                    time: dayCloseConfig.time || '22:30',
+                    defaultValue: `Chưa tới giờ khép (${dayCloseConfig.time || '22:30'}). Khép sớm bây giờ?`,
+                  })}
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEarlyConfirmOpen(false);
+                      setCheckInModalOpen(false);
+                      openCloseDayModalForDate(forDate);
+                    }}
+                    className="flex-1 py-2 px-3 rounded-xl bg-[var(--taio-brand)] text-[var(--taio-on-brand)] font-bold cursor-pointer"
+                  >
+                    {t('dayclose.closeEarlyBtn', 'Khép sớm')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEarlyConfirmOpen(false);
+                      setCheckInModalOpen(false);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    {t('dayclose.keepUntilTonight', 'Để tối nay')}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {isSnoozePickerOpen ? (
@@ -125,23 +219,31 @@ export const CheckInModal: React.FC = () => {
               />
             </div>
           ) : (
-            <div className="flex gap-2.5">
-              <button
-                onClick={() => {
-                  setCheckInModalOpen(false);
-                  setCloseDayModalOpen(true);
-                }}
-                className="flex-1 py-3 px-4 rounded-2xl bg-[var(--taio-brand)] hover:bg-[var(--taio-brand-hover)] text-[var(--taio-on-brand)] font-bold text-sm shadow-md flex items-center justify-center gap-2 cursor-pointer transition-colors taio-btn-primary"
-              >
-                <span>{language === 'vi' ? 'Khép ngày bây giờ' : 'Wrap up now'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => setIsSnoozePickerOpen(true)}
-                className="py-3 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
-              >
-                {language === 'vi' ? 'Dời…' : 'Snooze…'}
-              </button>
+            <div className="space-y-2">
+              <div className="flex gap-2.5">
+                <button
+                  onClick={() => handleDayCloseDecision('close_now')}
+                  className="flex-1 py-3 px-4 rounded-2xl bg-[var(--taio-brand)] hover:bg-[var(--taio-brand-hover)] text-[var(--taio-on-brand)] font-bold text-sm shadow-md flex items-center justify-center gap-2 cursor-pointer transition-colors taio-btn-primary"
+                >
+                  <span>{t('dayclose.wrapUpNow', 'Khép ngày bây giờ')}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => setIsSnoozePickerOpen(true)}
+                  className="py-3 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  {t('dayclose.snooze', 'Dời…')}
+                </button>
+              </div>
+              {isPastDayPrompt && (
+                <button
+                  type="button"
+                  onClick={() => handleDayCloseDecision('skip')}
+                  className="w-full py-2 text-center text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  {t('dayclose.skipThisDay', 'Bỏ qua ngày này')}
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -154,5 +154,52 @@
     "confirmBtn": "Xác nhận xong",
     "remindTitle": "Nhắc việc tại {{place}}",
     "timeSegmentOpened": "Đã mở đoạn ghi nhận thời gian \"{{task}}\" tại {{place}}."
-  }
+  },
+  "summary": {
+    "timedLabel": "việc có giờ",
+    "flexLabel": "linh động"
+  },
+  "template": {
+    "hide": "Ẩn khung cố định",
+    "show": "Hiện khung cố định",
+    "skippedToday": "Đã bỏ qua khung cố định hôm nay",
+    "fixedLabel": "Khung cố định theo lịch mẫu"
+  },
+  "dayClose": {
+    "pastUnclosedBanner": "Ngày này chưa khép",
+    "closeThisDayCta": "Khép ngày này",
+    "unclosedBadge": "Chưa khép"
+  },
+  "autoElapsed": {
+    "manualPastLogged": "Đã ghi nhận \"{{title}}\" ({{start}}–{{end}}) đã xong.",
+    "dayPendingCount": "Có {{count}} việc tự ghi nhận khi hết giờ",
+    "confirmAllDay": "Xác nhận tất cả của ngày này",
+    "confirmedAllToast": "Đã xác nhận {{count}} việc đã xong",
+    "ongoingQuestion": "Bạn đang làm việc này từ {{start}}?",
+    "yesRunning": "Đúng, đang làm",
+    "justNote": "Chỉ ghi giờ",
+    "badgeAutoDone": "Ghi hộ",
+    "badgeAwaiting": "Chờ xác nhận",
+    "clickToReview": "Chạm để xác nhận hoặc chỉnh sửa",
+    "optConfirmed": "Đúng, đã xong",
+    "optNotDone": "Chưa làm",
+    "clearedTimeToast": "Đã bỏ giờ tự ghi và chuyển việc về Mở",
+    "optEditDuration": "Sửa thời lượng",
+    "optContinueLater": "Cần làm tiếp"
+  },
+  "gap": {
+    "added": "✓ Đã thêm \"{{title}}\" ({{start}} – {{end}})"
+  },
+  "dedup": {
+    "alreadyExists": "Việc này đã có"
+  },
+  "deleteSubtasksConfirm": "Xóa cả {{count}} việc con?",
+  "taskDeleted": "Đã xóa việc",
+  "dayCloseTitleLocked": "Khung Khép lại ngày giữ nguyên tên; đã cập nhật giờ và thời lượng.",
+  "saveFailed": "Không lưu được thay đổi. Đã giữ nguyên nội dung để bạn thử lại.",
+  "startedTaskToast": "▶ Bắt đầu \"{{title}}\" ({{mins}}p)",
+  "updated": "Đã cập nhật",
+  "runningTag": "đang làm",
+  "stopTaskTitle": "Dừng / Kết thúc việc này",
+  "startTaskTitle": "Bắt đầu việc này ngay"
 }

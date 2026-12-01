@@ -5,3 +5,7 @@ export * from './model/subTaskModel';
 export * from './ui/SubTaskList';
 export * from './model/taskExtension';
 export * from './model/taskSnooze';
+export * from './model/templateDetach';
+export * from './model/startTaskDecision';
+export * from './model/autoElapsed';
+export * from './model/dedupTasks';

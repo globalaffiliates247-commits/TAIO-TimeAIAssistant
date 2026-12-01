@@ -59,3 +59,29 @@ export function subscribeHighlightPrefs(listener: PrefsListener): () => void {
     listeners.delete(listener);
   };
 }
+
+// PRD v0.3.61 Part H2: Configurable default task duration for unestimated items (default 30m)
+const DEFAULT_DURATION_KEY = 'taio_default_task_duration_mins';
+export const DEFAULT_TASK_DURATION_MINS = 30;
+
+export function getDefaultTaskDurationMins(): number {
+  if (typeof window === 'undefined') return DEFAULT_TASK_DURATION_MINS;
+  try {
+    const raw = localStorage.getItem(DEFAULT_DURATION_KEY);
+    if (raw) {
+      const n = Number(raw);
+      if (!Number.isNaN(n) && n >= 5 && n <= 240) return n;
+    }
+  } catch {}
+  return DEFAULT_TASK_DURATION_MINS;
+}
+
+export function setDefaultTaskDurationMins(mins: number): number {
+  const clamped = Math.max(5, Math.min(240, Math.round(mins || DEFAULT_TASK_DURATION_MINS)));
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(DEFAULT_DURATION_KEY, String(clamped));
+    } catch {}
+  }
+  return clamped;
+}

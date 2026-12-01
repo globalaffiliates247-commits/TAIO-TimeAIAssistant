@@ -12,6 +12,7 @@ export interface TaskTimeRecord {
   goalId?: string;
   workArea?: string;
   isDone: boolean;
+  isAutoElapsed?: boolean; // PRD v0.3.61 Part H6: auto_done / awaiting_confirm excluded from efficiency
   estimatedMinutes: number;
   actualMinutes: number;
   isEstimatedOnly: boolean;
@@ -204,17 +205,18 @@ export function computeEvmPacing(
  * If completed tasks < 3: returns null / 'chưa đủ dữ liệu' (Criterion B2.4 & B4.3).
  */
 export function computeEstimationEfficiency(
-  doneTasks: Array<{ estimatedMinutes: number; actualMinutes: number }>
+  doneTasks: Array<{ estimatedMinutes: number; actualMinutes: number; isAutoElapsed?: boolean }>
 ): { efficiencyPercent: number | null; label: string } {
-  if (doneTasks.length < 3) {
+  const confirmed = doneTasks.filter(t => !t.isAutoElapsed);
+  if (confirmed.length < 3) {
     return {
       efficiencyPercent: null,
       label: 'chưa đủ dữ liệu',
     };
   }
 
-  const totalEst = doneTasks.reduce((sum, t) => sum + Math.max(1, t.estimatedMinutes), 0);
-  const totalAct = doneTasks.reduce((sum, t) => sum + Math.max(1, t.actualMinutes), 0);
+  const totalEst = confirmed.reduce((sum, t) => sum + Math.max(1, t.estimatedMinutes), 0);
+  const totalAct = confirmed.reduce((sum, t) => sum + Math.max(1, t.actualMinutes), 0);
 
   if (totalAct <= 0) return { efficiencyPercent: null, label: 'chưa đủ dữ liệu' };
 
@@ -295,6 +297,7 @@ export function computeGoalLedger(
     const est = it.extra && typeof it.extra.estimateMins === 'number'
       ? it.extra.estimateMins
       : (it.extra && typeof it.extra.rawEstimateMin === 'number' ? it.extra.rawEstimateMin : 30);
+    const isAuto = it.status === 'auto_done' || it.status === 'awaiting_confirm' || it.recordSource === 'auto_elapsed' || it.extra?.recordSource === 'auto_elapsed';
 
     taskMap.set(it.id, {
       id: it.id,
@@ -302,9 +305,10 @@ export function computeGoalLedger(
       nodeId: it.nodeId,
       goalId: it.goalId,
       isDone: it.status === 'done',
+      isAutoElapsed: Boolean(isAuto),
       estimatedMinutes: est,
       actualMinutes: minutes,
-      isEstimatedOnly: isEstimated,
+      isEstimatedOnly: isEstimated || Boolean(isAuto),
       date: it.date,
     });
   }
@@ -313,6 +317,7 @@ export function computeGoalLedger(
     if (taskMap.has(b.id) || b.isTemplateBlock) continue;
     const { minutes, isEstimated } = extractTaskActualMinutes(b);
     const est = b.estimatedMinutes || (b.extra && typeof b.extra.rawEstimateMin === 'number' ? b.extra.rawEstimateMin : 30);
+    const isAuto = b.status === 'auto_done' || b.status === 'awaiting_confirm' || b.extra?.recordSource === 'auto_elapsed';
 
     taskMap.set(b.id, {
       id: b.id,
@@ -320,9 +325,10 @@ export function computeGoalLedger(
       nodeId: b.nodeId,
       goalId: b.goalId,
       isDone: b.status === 'done',
+      isAutoElapsed: Boolean(isAuto),
       estimatedMinutes: est,
       actualMinutes: minutes,
-      isEstimatedOnly: isEstimated,
+      isEstimatedOnly: isEstimated || Boolean(isAuto),
     });
   }
 

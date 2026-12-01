@@ -92,15 +92,21 @@ export function computeGoalMetrics(
   const completedTasksCount = completedBlocks.length + completedDaily.length;
   const totalTasksCount = linkedBlocks.length + linkedDailyItems.length;
 
-  // Effort minutes: actual minutes from schedule blocks + untimed daily card items (counted once per id)
+  // Effort minutes: confirmed done, in_progress, partly_done, and auto_elapsed (H6)
   const blocksEffortMinutes = linkedBlocks.reduce((acc, b) => {
-    if (b.status === 'done' || b.status === 'in_progress' || b.status === 'partly_done') {
+    if (
+      b.status === 'done' ||
+      b.status === 'in_progress' ||
+      b.status === 'partly_done' ||
+      b.status === 'auto_done' ||
+      b.status === 'awaiting_confirm'
+    ) {
       return acc + getBlockActualMinutes(b);
     }
     return acc;
   }, 0);
   const dailyEffortMinutes = linkedDailyItems.reduce((acc, it) => {
-    if (it.status === 'done') {
+    if (it.status === 'done' || it.status === 'auto_done' || it.status === 'awaiting_confirm') {
       const extracted = extractTaskActualMinutes(it);
       return acc + extracted.minutes;
     }
@@ -109,24 +115,31 @@ export function computeGoalMetrics(
   const effortMinutes = Math.max(goal.actualMinutesTotal || 0, blocksEffortMinutes + dailyEffortMinutes);
 
   const effortHours = Math.round((effortMinutes / 60) * 10) / 10;
+  const hasAutoElapsedEffort =
+    linkedBlocks.some(b => b.status === 'auto_done' || b.status === 'awaiting_confirm') ||
+    linkedDailyItems.some(it => it.status === 'auto_done' || it.status === 'awaiting_confirm');
+  const approxPrefix = hasAutoElapsedEffort ? '~' : '';
   const effortText =
     effortMinutes >= 60
-      ? `${effortHours} giờ công sức (${effortMinutes} phút)`
-      : `${effortMinutes} phút công sức`;
+      ? `${approxPrefix}${effortHours} giờ công sức (${approxPrefix}${effortMinutes} phút)`
+      : `${approxPrefix}${effortMinutes} phút công sức`;
 
-  // Time efficiency (B7 v0.3.19): estimated time of finished tasks ÷ actual time spent on them
-  const estimatedDoneMinutes = completedBlocks.reduce(
+  // Time efficiency (B7 & H6): ONLY user-confirmed done tasks count toward efficiency!
+  const confirmedCompletedBlocks = completedBlocks.filter(
+    b => (b.extra as Record<string, unknown> | undefined)?.recordSource !== 'auto_elapsed'
+  );
+  const estimatedDoneMinutes = confirmedCompletedBlocks.reduce(
     (acc, b) => acc + Math.max(1, getBlockEstimatedMinutes(b)),
     0
   );
-  const actualDoneMinutes = completedBlocks.reduce(
+  const actualDoneMinutes = confirmedCompletedBlocks.reduce(
     (acc, b) => acc + Math.max(1, getBlockActualMinutes(b)),
     0
   );
 
   let timeEfficiencyPercent: number | null = null;
   let timeEfficiencyLabel: string | null = null;
-  if (progressType !== 'time_commitment' && completedBlocks.length > 0 && actualDoneMinutes > 0) {
+  if (progressType !== 'time_commitment' && confirmedCompletedBlocks.length > 0 && actualDoneMinutes > 0) {
     timeEfficiencyPercent = Math.round((estimatedDoneMinutes / actualDoneMinutes) * 100);
     const estHoursText =
       estimatedDoneMinutes >= 60

@@ -87,6 +87,15 @@
     "areaFoldersResetBtn": "Reset to default",
     "areaFoldersResetToast": "Reset folder names to profession defaults!",
     "areaCustomBadge": "Custom",
-    "areaDefaultBadge": "Default"
+    "areaDefaultBadge": "Default",
+    "duplicateInspectorTitle": "Duplicate tasks inspector",
+    "duplicateGroupCount": "{{count}} duplicate groups",
+    "mergePairBtn": "Merge pair",
+    "legacyMockTitle": "Legacy sample data detected",
+    "legacyMockDesc": "Daily cards: {{cards}} · Blocks: {{blocks}} · Goals: {{goals}} · Inbox: {{inbox}}",
+    "purgeLegacyMockBtn": "Purge all & record tombstones",
+    "defaultDurationTitle": "Default duration for unestimated tasks",
+    "defaultDurationDesc": "Used when a timed task has a start time without an end time or explicit duration.",
+    "minutesUnit": "min"
   }
 }

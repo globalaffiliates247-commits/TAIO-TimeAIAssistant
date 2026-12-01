@@ -59,7 +59,9 @@ export type BlockStatus =
   | 'extended' 
   | 'partly_done' 
   | 'dropped' 
-  | 'unconfirmed';
+  | 'unconfirmed'
+  | 'auto_done'
+  | 'awaiting_confirm';
 
 // v0.20: Definition of Done (DoD) Item
 export interface DodItem {
@@ -111,7 +113,7 @@ export interface TimeBlock {
   loudAlarm?: boolean; // PRD v0.3.37 Part A: Ưu tiên báo thức toàn màn hình (Nhắc to)
   seeded?: boolean;
   dailyStatus?: Record<string, { status: BlockStatus; outcome?: string; updatedAt?: number }>;
-  dailyOverrides?: Record<string, { startTime?: string; endTime?: string; status?: BlockStatus; outcome?: string; snoozes?: Array<{ from: string; to: string; at: number }> }>;
+  dailyOverrides?: Record<string, { startTime?: string; endTime?: string; status?: BlockStatus; outcome?: string; replacedBy?: string; snoozes?: Array<{ from: string; to: string; at: number }> }>;
   // B16 Priority Matrix
   quadrant?: 1 | 2 | 3 | 4;
   isImportant?: boolean;
@@ -436,7 +438,7 @@ export interface CoachCard {
 
 // B25 (PRD v0.3.1): Daily Card, Carry-over & Work Diary
 export type ItemOrigin = 'planned' | 'unplanned_goal' | 'interruption';
-export type ItemStatus = 'open' | 'done' | 'carried' | 'left' | 'dropped' | 'in_progress';
+export type ItemStatus = 'open' | 'done' | 'carried' | 'left' | 'dropped' | 'in_progress' | 'auto_done' | 'awaiting_confirm';
 
 export interface DailyCardItem {
   id: string;
@@ -455,6 +457,11 @@ export interface DailyCardItem {
   carryCount: number; // e.g. 0, 1, 2, 3
   carryHistory?: Array<{ from: string; to: string; at: number }>; // Lịch sử dời ngày (PRD v0.3.58)
   origin: ItemOrigin;
+  recordSource?: 'user' | 'auto_elapsed' | 'manual_log'; // PRD v0.3.61 Part H
+  isDefaultEstimate?: boolean; // PRD v0.3.61 Part H2
+  confirmedAt?: number; // PRD v0.3.61 Part H5
+  createdAt?: number | string; // PRD v0.3.61 Part C5
+  deviceSource?: string; // PRD v0.3.61 Part C5
   displacedItemId?: string;
   displacedItemTitle?: string;
   displacedMinutes?: number;
@@ -474,7 +481,7 @@ export interface DailyCardItem {
   loudAlarm?: boolean; // PRD v0.3.37 Part A: Ưu tiên báo thức toàn màn hình (Nhắc to)
   seeded?: boolean;
   dailyStatus?: Record<string, { status: BlockStatus; outcome?: string; updatedAt?: number }>;
-  dailyOverrides?: Record<string, { startTime?: string; endTime?: string; status?: BlockStatus; outcome?: string; snoozes?: Array<{ from: string; to: string; at: number }> }>;
+  dailyOverrides?: Record<string, { startTime?: string; endTime?: string; status?: BlockStatus; outcome?: string; replacedBy?: string; snoozes?: Array<{ from: string; to: string; at: number }> }>;
   updatedAt?: string | number;
   extra?: Record<string, unknown>;
 }
@@ -692,7 +699,8 @@ export interface SavedPlace {
 export interface ClosedDayRecord {
   date: string; // YYYY-MM-DD
   closedAt: number; // epoch ms
-  method: 'manual' | 'auto';
+  method: 'manual' | 'auto' | 'skipped';
+  status?: 'closed' | 'skipped'; // PRD v0.3.61 Part E5: 3-state support (missing = 'closed' for backward compat)
 }
 
 export type ClosedDaysMap = Record<string, ClosedDayRecord>;

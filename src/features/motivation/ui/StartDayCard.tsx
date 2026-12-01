@@ -18,12 +18,14 @@ import {
 import { pickQuote } from '../model/pickQuote';
 import { quoteRegistry } from '../model/quoteRegistry';
 import { getDeviceCalendarDate } from '@/core/clock';
-import { getPreviousDay, isDayClosed } from '@/features/dayclose';
+import { getPreviousDay, isDayClosed, isDayHandled } from '@/features/dayclose';
+import { openStickyBoard, ensureDayStickiesForDates } from '@/features/sticky';
 import { Lightbulb, ArrowRight, X, Clock, Plus } from 'lucide-react';
 import { AuthorAvatar } from './AuthorAvatar';
 import { getStorageItemSync, setStorageItemSync } from '@/core/storage/durableStorage';
 
 const STORAGE_KEY_START_DAY_SEEN = 'taio_start_day_card_seen';
+const STORAGE_KEY_PAST_CLOSE_PROMPTED = 'taio_start_day_past_close_prompted';
 
 export const StartDayCard: React.FC<{ onOpenTodaySheet?: () => void }> = ({ onOpenTodaySheet }) => {
   const { 
@@ -33,8 +35,10 @@ export const StartDayCard: React.FC<{ onOpenTodaySheet?: () => void }> = ({ onOp
     dailyCardItems, 
     closedDays, 
     markDayClosed, 
+    skipDayClose,
     carryOverItem, 
     setCloseDayModalOpen,
+    openCloseDayModalForDate,
     addDailyCardItem
   } = useApp();
   const { t } = useT();
@@ -47,13 +51,17 @@ export const StartDayCard: React.FC<{ onOpenTodaySheet?: () => void }> = ({ onOp
   const today = getDeviceCalendarDate();
   const yesterday = getPreviousDay(today);
   const yesterdayClosed = isDayClosed(closedDays, yesterday);
+  const yesterdayHandled = isDayHandled(closedDays, yesterday);
+  const [pastPromptDismissedDate, setPastPromptDismissedDate] = useState<string>(() =>
+    getStorageItemSync<string>(STORAGE_KEY_PAST_CLOSE_PROMPTED, '')
+  );
 
   const yesterdayItems = useMemo(() => {
     return (dailyCardItems || []).filter(i => i.date === yesterday && i.status !== 'dropped');
   }, [dailyCardItems, yesterday]);
 
   const unfinishedYesterday = useMemo(() => {
-    return yesterdayItems.filter(i => i.status !== 'done');
+    return yesterdayItems.filter(i => i.status !== 'done' && i.status !== 'auto_done');
   }, [yesterdayItems]);
 
   // B2.4: If yesterday had tasks and all were completed, auto-close yesterday silently
@@ -181,26 +189,51 @@ export const StartDayCard: React.FC<{ onOpenTodaySheet?: () => void }> = ({ onOp
         <span>{t('motivation.startDayTitle', 'Bắt đầu ngày')}</span>
       </div>
 
-      {/* Part B2 #4b: Unfinished tasks from yesterday reminder */}
-      {!yesterdayClosed && unfinishedYesterday.length > 0 && (
+      {/* Part E5-E8: Unclosed past day banner (shown max once per past date, separate from carry-over) */}
+      {!yesterdayHandled && yesterdayItems.length > 0 && pastPromptDismissedDate !== yesterday && (
         <div className="mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs">
           <div className="font-semibold text-amber-900">
-            {language === 'vi'
-              ? `Còn ${unfinishedYesterday.length} việc từ hôm qua đang chờ bạn`
-              : `You have ${unfinishedYesterday.length} tasks from yesterday waiting`}
+            {t('dayclose.startDayPastUnclosed', {
+              count: unfinishedYesterday.length,
+              defaultValue: unfinishedYesterday.length > 0
+                ? `Hôm qua chưa khép · còn ${unfinishedYesterday.length} việc đang chờ`
+                : 'Hôm qua chưa khép lại',
+            })}
           </div>
-          <div className="mt-2 flex items-center gap-2">
+          <div className="mt-2 flex flex-wrap items-center gap-2">
             <button
-              onClick={handleContinueYesterdayTasks}
-              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition-colors"
+              type="button"
+              onClick={() => {
+                setStorageItemSync(STORAGE_KEY_PAST_CLOSE_PROMPTED, yesterday);
+                setPastPromptDismissedDate(yesterday);
+                openCloseDayModalForDate(yesterday);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer"
             >
-              {language === 'vi' ? 'Làm tiếp hôm nay' : 'Continue Today'}
+              {t('dayclose.fastCloseBtn', 'Khép nhanh')}
             </button>
             <button
-              onClick={() => setCloseDayModalOpen(true)}
-              className="px-3 py-1.5 rounded-lg bg-white/80 hover:bg-white text-slate-700 text-xs font-semibold border border-amber-500/30 transition-colors"
+              type="button"
+              onClick={() => {
+                setStorageItemSync(STORAGE_KEY_PAST_CLOSE_PROMPTED, yesterday);
+                setPastPromptDismissedDate(yesterday);
+                ensureDayStickiesForDates([yesterday]);
+                openStickyBoard(yesterday, `day-${yesterday}`);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-white/80 hover:bg-white text-slate-700 text-xs font-semibold border border-amber-500/30 transition-colors cursor-pointer"
             >
-              {language === 'vi' ? 'Xem lại' : 'Review'}
+              {t('dayclose.viewJournalBtn', 'Xem nhật ký')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStorageItemSync(STORAGE_KEY_PAST_CLOSE_PROMPTED, yesterday);
+                setPastPromptDismissedDate(yesterday);
+                skipDayClose(yesterday);
+              }}
+              className="px-2.5 py-1.5 text-slate-500 hover:text-slate-800 text-xs font-medium transition-colors cursor-pointer"
+            >
+              {t('dayclose.skipThisDay', 'Bỏ qua ngày này')}
             </button>
           </div>
         </div>

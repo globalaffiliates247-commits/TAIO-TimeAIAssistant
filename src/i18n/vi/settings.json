@@ -87,6 +87,15 @@
     "areaFoldersResetBtn": "Khôi phục mặc định",
     "areaFoldersResetToast": "Đã khôi phục tên nhóm mặc định theo nghề!",
     "areaCustomBadge": "Tự đặt",
-    "areaDefaultBadge": "Mặc định nghề"
+    "areaDefaultBadge": "Mặc định nghề",
+    "duplicateInspectorTitle": "Kiểm tra & gộp việc trùng",
+    "duplicateGroupCount": "{{count}} nhóm trùng",
+    "mergePairBtn": "Gộp cặp này",
+    "legacyMockTitle": "Phát hiện dữ liệu mẫu cũ",
+    "legacyMockDesc": "Thẻ ngày: {{cards}} · Khối giờ: {{blocks}} · Mục tiêu: {{goals}} · Rổ việc: {{inbox}}",
+    "purgeLegacyMockBtn": "Xoá hết & ghi bia mộ",
+    "defaultDurationTitle": "Thời lượng mặc định cho việc chưa ước tính",
+    "defaultDurationDesc": "Dùng khi việc có giờ bắt đầu nhưng không ghi giờ kết thúc hay số phút.",
+    "minutesUnit": "phút"
   }
 }

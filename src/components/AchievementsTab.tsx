@@ -123,12 +123,19 @@ export const AchievementsTab: React.FC = () => {
   };
 
   const completedBlocks = scheduleBlocks.filter(b => b.status === 'done');
+  const autoLoggedBlocks = scheduleBlocks.filter(b => b.status === 'auto_done' || b.status === 'awaiting_confirm');
+  const confirmedCompletedBlocks = completedBlocks.filter(
+    b => (b.extra as Record<string, unknown> | undefined)?.recordSource !== 'auto_elapsed'
+  );
   const waitingBlocks = scheduleBlocks.filter(b => b.status === 'unconfirmed' || b.status === 'partly_done');
 
-  // Stats calculation (FIX v0.3.28 A4: actual minutes from scheduleBlocks)
+  // Stats calculation (FIX v0.3.28 A4 & v0.3.61 H6: include auto_elapsed in total time used, mark approx if present)
   const totalPlannedMins = scheduleBlocks.reduce((acc, b) => acc + (b.estimatedMinutes || 30), 0);
-  const doneMins = completedBlocks.reduce((acc, b) => acc + (b.touchTimeMinutes || b.estimatedMinutes || 30), 0);
-  const deepWorkDoneMins = completedBlocks
+  const autoDoneMins = autoLoggedBlocks.reduce((acc, b) => acc + (b.touchTimeMinutes || b.estimatedMinutes || 30), 0);
+  const confirmedDoneMins = completedBlocks.reduce((acc, b) => acc + (b.touchTimeMinutes || b.estimatedMinutes || 30), 0);
+  const doneMins = confirmedDoneMins + autoDoneMins;
+  const hasAutoLoggedTime = autoLoggedBlocks.length > 0;
+  const deepWorkDoneMins = [...completedBlocks, ...autoLoggedBlocks]
     .filter(b => b.type === 'deep')
     .reduce((acc, b) => acc + (b.touchTimeMinutes || b.estimatedMinutes || 30), 0) || 150;
 
@@ -167,8 +174,9 @@ export const AchievementsTab: React.FC = () => {
   const unconfirmedMins = categoryTotals.unconfirmed || 45;
 
   // Task Efficiency metrics (Lean / Kanban: Flow Efficiency = Touch Time / Cycle Time)
-  const totalTouchTime = completedBlocks.reduce((acc, b) => acc + (b.touchTimeMinutes || 60), 0);
-  const totalCycleTime = completedBlocks.reduce((acc, b) => acc + (b.cycleTimeMinutes || 75), 0);
+  // PRD v0.3.61 Part H6: Exclude auto_elapsed tasks from estimation/flow efficiency!
+  const totalTouchTime = confirmedCompletedBlocks.reduce((acc, b) => acc + (b.touchTimeMinutes || 60), 0);
+  const totalCycleTime = confirmedCompletedBlocks.reduce((acc, b) => acc + (b.cycleTimeMinutes || 75), 0);
   const avgFlowEfficiency = totalCycleTime > 0 ? Math.round((totalTouchTime / totalCycleTime) * 100) : 85;
 
   const doneOnTimeCount = completedBlocks.filter(b => b.timeboxEndOutcome === 'done_on_time' || (!b.timeboxEndOutcome && b.status === 'done')).length;
@@ -790,9 +798,9 @@ export const AchievementsTab: React.FC = () => {
               </span>
               <p className="text-2xl font-bold text-sky-600 mt-1">
                 {(() => {
-                  const estSum = completedBlocks.reduce((a, b) => a + (b.estimatedMinutes || 60), 0);
-                  const actSum = completedBlocks.reduce((a, b) => a + (b.cycleTimeMinutes || b.estimatedMinutes || 60), 0);
-                  return actSum > 0 ? `${Math.round((estSum / actSum) * 100)}%` : '100%';
+                  const estSum = confirmedCompletedBlocks.reduce((a, b) => a + (b.estimatedMinutes || 60), 0);
+                  const actSum = confirmedCompletedBlocks.reduce((a, b) => a + (b.cycleTimeMinutes || b.touchTimeMinutes || b.estimatedMinutes || 60), 0);
+                  return actSum > 0 ? `${Math.round((estSum / actSum) * 100)}%` : '—';
                 })()}
               </p>
               <span className="text-[11px] text-slate-500">Ước lượng ÷ Thực tế (&gt;100% là nhanh hơn dự kiến)</span>
@@ -810,47 +818,65 @@ export const AchievementsTab: React.FC = () => {
             </div>
 
             <div className="space-y-3">
-              {scheduleBlocks.map((b) => {
+              {scheduleBlocks.filter(b => !b.isTemplateBlock && b.blockKind !== 'ritual').map((b) => {
                 const taskEff = computeTaskTimeEfficiency(b);
                 const isDone = b.status === 'done';
+                const isAuto = b.status === 'auto_done' || b.status === 'awaiting_confirm' || (b.extra as Record<string, unknown> | undefined)?.recordSource === 'auto_elapsed';
 
                 return (
                   <div key={b.id} className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className={`w-2.5 h-2.5 rounded-full ${isDone ? 'bg-emerald-500' : b.status === 'in_progress' ? 'bg-[var(--taio-brand)] animate-pulse' : 'bg-slate-400'}`} />
-                        <h4 className="text-sm font-bold text-slate-900">{b.title}</h4>
+                        <span className={`w-2.5 h-2.5 rounded-full ${isDone ? 'bg-emerald-500' : isAuto ? 'bg-slate-400' : b.status === 'in_progress' ? 'bg-[var(--taio-brand)] animate-pulse' : 'bg-slate-400'}`} />
+                        <h4 className={`text-sm font-bold ${isAuto ? 'text-slate-600' : 'text-slate-900'}`}>{b.title}</h4>
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 mt-1">
                         <span>Mục tiêu: <strong className="text-slate-700">{b.goalName || 'Ngoài mục tiêu'}</strong></span>
                         <span>•</span>
                         <span>Ước lượng: <strong className="text-slate-700">{taskEff.estimatedMinutes} phút</strong></span>
                         <span>•</span>
-                        <span>Thực tế: <strong className="text-slate-700">{taskEff.actualMinutes} phút</strong></span>
+                        <span>
+                          Thực tế:{' '}
+                          <strong className={isAuto ? 'text-slate-500 font-medium' : 'text-slate-700'}>
+                            {isAuto ? `khoảng ${taskEff.actualMinutes} phút` : `${taskEff.actualMinutes} phút`}
+                          </strong>
+                        </span>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-3 shrink-0">
                       <div className="text-right">
-                        <div className="text-xs font-bold text-slate-800">
-                          Hiệu suất thời gian:{' '}
-                          <strong className={taskEff.efficiencyPercent >= 100 ? 'text-emerald-600' : 'text-amber-600'}>
-                            {taskEff.efficiencyPercent}%
-                          </strong>
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {taskEff.efficiencyPercent > 100
-                            ? 'Nhanh hơn ước lượng'
-                            : taskEff.efficiencyPercent === 100
-                              ? 'Đúng chuẩn ước lượng'
-                              : 'Cần thêm thời gian so với ước lượng'}
-                        </div>
+                        {isAuto ? (
+                          <div className="text-xs font-medium text-slate-400">
+                            {language === 'en' ? 'Excluded from efficiency' : 'Chưa tính vào hiệu suất'}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="text-xs font-bold text-slate-800">
+                              Hiệu suất thời gian:{' '}
+                              <strong className={taskEff.efficiencyPercent >= 100 ? 'text-emerald-600' : 'text-amber-600'}>
+                                {taskEff.efficiencyPercent}%
+                              </strong>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {taskEff.efficiencyPercent > 100
+                                ? 'Nhanh hơn ước lượng'
+                                : taskEff.efficiencyPercent === 100
+                                  ? 'Đúng chuẩn ước lượng'
+                                  : 'Cần thêm thời gian so với ước lượng'}
+                            </div>
+                          </>
+                        )}
                       </div>
 
                       <span className={`px-2.5 py-1 rounded-xl text-xs font-bold ${
-                        isDone ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600'
+                        isDone
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : isAuto
+                            ? 'bg-slate-100 text-slate-500 border border-dashed border-slate-300 font-medium'
+                            : 'bg-slate-100 text-slate-600'
                       }`}>
-                        {isDone ? 'Đã xong ✓' : b.status === 'in_progress' ? 'Đang chạy' : 'Đã lên lịch'}
+                        {isDone ? 'Đã xong ✓' : b.status === 'auto_done' ? 'Ghi hộ' : b.status === 'awaiting_confirm' ? 'Chờ xác nhận' : b.status === 'in_progress' ? 'Đang chạy' : 'Đã lên lịch'}
                       </span>
                     </div>
                   </div>

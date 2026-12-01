@@ -10,7 +10,16 @@ import {
   findGaps, fmtDuration, nextFreeStart, parseTimedText, priorityOf, suggestDuration,
   suggestForGap, toMins, toTime, durationOf, durationForPlacement, findOverlapItemIds,
 } from '../model/timeline';
-import { commitQuickLine, matchGoalByTag, SubTaskList, formatExtensionHistory } from '@/features/tasks';
+import {
+  commitQuickLine,
+  matchGoalByTag,
+  SubTaskList,
+  formatExtensionHistory,
+  updateScheduleEntry,
+  evaluateStartTaskStep,
+  type StartTaskDecisionOptions,
+  evaluateManualPastTask,
+} from '@/features/tasks';
 import { IconHourglass, IconLock, IconSpark, IconOverlap } from './StickyIcons';
 import { LiveClockStrip } from '@/features/quick-entry';
 import { MotivationSticker } from '@/features/motivation';
@@ -20,11 +29,10 @@ import { useT } from '@/i18n/useT';
 import { useRowSelection } from './useRowSelection';
 import { DateChangePopover } from './DateChangePopover';
 import { openStickyBoard, ensureDayStickiesForDates } from '../model/stickyStore';
-import { updateScheduleEntry } from '@/features/tasks';
-import { getPreviousDay } from '@/features/dayclose';
+import { getPreviousDay, getDayCloseStatus } from '@/features/dayclose';
 import { TemplateScheduleModal } from '@/features/schedule-template';
 import { SwipeEntryCard } from '@/features/swipe';
-import { Clock, Trash2, Copy, Calendar, X, RotateCw, Play, Square, AlertTriangle, ArrowRight, CornerDownRight, ChevronRight, ChevronDown, Plus, Check, GripVertical, MoreHorizontal, History } from 'lucide-react';
+import { Clock, Trash2, Copy, Calendar, X, RotateCw, Play, Square, AlertTriangle, ArrowRight, CornerDownRight, ChevronRight, ChevronDown, Plus, Check, GripVertical, MoreHorizontal, History, Repeat } from 'lucide-react';
 import { expandOccurrences, EventOccurrence } from '@/domain/events';
 import { defaultLunarProvider } from '@/domain/lunar';
 import { fetchIOSCalendarOccurrences, EventDetailModal } from '@/features/events';
@@ -39,13 +47,21 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     removeDailyCardItem, 
     toggleDailyCardItem,
     moveDailyCardItemsToDate,
+    materializeTemplateBlock,
     goals,
     scheduleBlocks,
     setBlocks,
     setCloseDayModalOpen,
+    openCloseDayModalForDate,
+    openFullCheckInForBlock,
     language,
     showToast,
     currentBlock,
+    setFocusTaskId,
+    defaultTaskDurationMins,
+    dayCloseOverrides,
+    setDayCloseOverrides,
+    closedDays,
     setCheckInBlock,
     setCheckInModalOpen,
     scheduledEvents,
@@ -77,6 +93,51 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
 
   // PRD v0.3.44 Part A: Inline input for gaps
   const [activeGapInput, setActiveGapInput] = useState<{ start: string; text: string } | null>(null);
+  // PRD v0.3.61 Part H3 & H5: Past-time ongoing prompt & auto-recorded review state
+  const [ongoingPastPrompt, setOngoingPastPrompt] = useState<{ itemId: string; title: string; start: string; end: string } | null>(null);
+  const [reviewAutoItemId, setReviewAutoItemId] = useState<string | null>(null);
+
+  const applyPastTaskBehavior = (itemId: string, title: string, start?: string, end?: string, estMins?: number) => {
+    if (!start || !itemId) return;
+    const ev = evaluateManualPastTask({
+      date: day,
+      start,
+      end,
+      estimateMins: estMins,
+      todayStr: today,
+      nowMins,
+      defaultDurationMins: defaultTaskDurationMins,
+    });
+    if (ev.kind === 'entirely_past') {
+      updateDailyCardItem(itemId, {
+        status: 'done',
+        start: ev.start,
+        end: ev.end,
+        recordSource: 'manual_log',
+        confirmedAt: Date.now(),
+        extra: { recordSource: 'manual_log', isDefaultEstimate: !end && !estMins },
+      });
+      showToast?.(
+        t('journal:autoElapsed.manualPastLogged', {
+          title,
+          start: ev.start,
+          end: ev.end,
+          defaultValue: `Đã ghi nhận "${title}" (${ev.start}–${ev.end}) đã xong.`,
+        }),
+        () => {
+          updateDailyCardItem(itemId, {
+            status: 'open',
+            recordSource: 'user',
+            confirmedAt: undefined,
+          });
+        },
+        'confirmation',
+        t('common.undo', 'Hoàn tác')
+      );
+    } else if (ev.kind === 'ongoing_from_past') {
+      setOngoingPastPrompt({ itemId, title, start: ev.start, end: ev.end });
+    }
+  };
 
   // PRD v0.3.45 Part B & D: Scheduled Events & Occurrences
   const [selectedEventOccurrence, setSelectedEventOccurrence] = useState<EventOccurrence | null>(null);
@@ -111,7 +172,8 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     const rawText = activeGapInput.text.trim();
     const parsed = parseTimedText(rawText);
     let itemText = parsed.rest || rawText;
-    const requestedDur = parsed.durationMins || 30;
+    const requestedDur = parsed.durationMins || defaultTaskDurationMins || 30;
+    const isDefaultEst = !parsed.durationMins;
     const effectiveDur = Math.min(requestedDur, gap.mins);
     const start = gap.start;
     const end = toTime((toMins(start) + effectiveDur) % 1440);
@@ -144,22 +206,39 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
       carryCount: 0,
       goalId,
       goalName,
+      isDefaultEstimate: isDefaultEst,
       extra: {
         estimateMins: effectiveDur,
+        isDefaultEstimate: isDefaultEst,
         blockType: goalId ? 'deep' : 'personal',
       },
     };
 
-    addDailyCardItem(newItem);
-    showToast(language === 'vi' ? `✓ Đã thêm "${itemText}" (${start} – ${end})` : `✓ Added "${itemText}" (${start} – ${end})`);
+    const createdId = addDailyCardItem(newItem);
+    showToast(t('journal:gap.added', { title: itemText, start, end, defaultValue: `✓ Đã thêm "${itemText}" (${start} – ${end})` }));
     setActiveGapInput(null);
+    if (createdId) {
+      applyPastTaskBehavior(createdId, itemText, start, end, effectiveDur);
+    }
   };
 
-  // PRD v0.3.37 Part B: Delete with undo and subtask safety prompt
-  const handleDeleteItemWithUndo = (it: DailyCardItem) => {
+  // PRD v0.3.37 Part B & v0.3.61 Part J3: Delete with undo and template-safe skip
+  const handleDeleteItemWithUndo = (it: DailyCardItem & { isTemplateBlock?: boolean }) => {
+    if (it.isTemplateBlock) {
+      updateScheduleEntry(it.id, { status: 'dropped' }, { updateDailyCardItem, setBlocks, dailyCardItems });
+      showToast(
+        t('journal:template.skippedToday', 'Đã bỏ qua khung cố định hôm nay'),
+        () => {
+          updateScheduleEntry(it.id, { status: 'planned' }, { updateDailyCardItem, setBlocks, dailyCardItems });
+        },
+        'confirmation',
+        t('common.undo', 'Hoàn tác')
+      );
+      return;
+    }
     if (it.children && it.children.length > 0) {
       const count = it.children.length;
-      const msg = language === 'vi' ? `Xóa cả ${count} việc con?` : `Delete all ${count} subtasks as well?`;
+      const msg = t('journal:deleteSubtasksConfirm', { count, defaultValue: `Xóa cả ${count} việc con?` });
       if (!window.confirm(msg)) return;
     }
 
@@ -168,13 +247,13 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     recordTombstone(it.id);
 
     showToast(
-      language === 'vi' ? 'Đã xóa việc' : 'Task deleted',
+      t('journal:taskDeleted', 'Đã xóa việc'),
       () => {
         removeTombstone(it.id);
         addDailyCardItem(saved);
       },
       'confirmation',
-      language === 'vi' ? 'Hoàn tác' : 'Undo'
+      t('common.undo', 'Hoàn tác')
     );
   };
 
@@ -209,6 +288,8 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
           const computed = computeBlockStatus(b, getDeviceTimeMinutes(), day);
           const isDone = computed === 'done';
           const isLeft = computed === 'partly_done';
+          const isAutoDone = b.status === 'auto_done';
+          const isAwaitingConfirm = b.status === 'awaiting_confirm';
           const override = b.dailyOverrides?.[day];
           const start = override?.startTime || b.startTime;
           const end = override?.endTime || b.endTime;
@@ -220,7 +301,17 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
             start,
             end,
             date: day,
-            status: isDone ? ('done' as const) : isLeft ? ('left' as const) : ('open' as const),
+            status: isAutoDone
+              ? ('auto_done' as const)
+              : isAwaitingConfirm
+                ? ('awaiting_confirm' as const)
+                : isDone
+                  ? ('done' as const)
+                  : isLeft
+                    ? ('left' as const)
+                    : b.status === 'in_progress'
+                      ? ('in_progress' as const)
+                      : ('open' as const),
             carryCount: 0,
             origin: 'planned' as const,
             goalId: b.goalId,
@@ -229,6 +320,8 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
             milestoneName: b.milestoneName,
             nextStep: b.nextStep,
             isTemplateBlock: isTemplate,
+            recordSource: cardItem?.recordSource,
+            isDefaultEstimate: cardItem?.isDefaultEstimate,
             extra: b.extra,
             children,
             extensions: b.extensions || cardItem?.extensions,
@@ -257,6 +350,18 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
 
     return [...baseTimed, ...eventItems].sort((a, b) => toMins(a.start!) - toMins(b.start!));
   }, [isToday, scheduleBlocks, showTemplateBlocks, rawDayItems, day, timedOccurrences, dailyCardItems]);
+
+  // PRD v0.3.61 Part J2: Real task count excludes template blocks and scheduled calendar events
+  const realTimedCount = useMemo(
+    () => timed.filter(t => !t.isTemplateBlock && !(t as any).isScheduledEvent).length,
+    [timed]
+  );
+
+  // PRD v0.3.61 Part H5: Items awaiting user confirmation or auto-logged on this day
+  const autoConfirmableItems = useMemo(
+    () => rawDayItems.filter(i => i.status === 'auto_done' || i.status === 'awaiting_confirm'),
+    [rawDayItems]
+  );
 
   const items = useMemo(() => {
     const flexItems = rawDayItems.filter(i => !i.start);
@@ -624,11 +729,11 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     showToast?.(language === 'vi' ? `Đã lùi khung "${templateItem.text}" thêm ${minutes}p (${newStart}–${newEnd})` : `Postponed "${templateItem.text}" by ${minutes}m (${newStart}–${newEnd})`);
   };
 
-  // v0.3.34 Part B: Instant Start button & Overrun / Replacement / Past-time Conflict Modal
+  // v0.3.34 Part B & v0.3.61 Part A: Instant Start button & loop-free Decision State Machine
   const [startConflictModal, setStartConflictModal] = useState<{
     item: DailyCardItem;
     type: 'overrun' | 'already_running' | 'past_time';
-    mode?: 'replace' | 'parallel';
+    options: StartTaskDecisionOptions;
     runningTask?: any;
     nextTask?: any;
     overrunMins?: number;
@@ -636,34 +741,54 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
   } | null>(null);
 
   const handleStartItemNow = (
-    it: DailyCardItem,
-    options?: { fitGap?: boolean; mode?: 'replace' | 'parallel'; keepOriginalTime?: boolean }
+    rawIt: DailyCardItem & { isTemplateBlock?: boolean },
+    options?: StartTaskDecisionOptions
   ) => {
+    // PRD v0.3.61 Part G1/J4: Pressing Play on Day Close opens Check-In/Close flow instead of work timer
+    if (rawIt.id === 'b-user-dayclose' || rawIt.id === 'b-ritual-close') {
+      const matchingBlock = (scheduleBlocks || []).find(b => b.id === rawIt.id);
+      if (matchingBlock) {
+        openFullCheckInForBlock(matchingBlock, 'manual');
+      } else {
+        openCloseDayModalForDate(day);
+      }
+      return;
+    }
+
+    // PRD v0.3.61 Part J3: Materialize template block into a concrete DailyCardItem on first interaction
+    let it: DailyCardItem = rawIt;
+    if (rawIt.isTemplateBlock) {
+      it = materializeTemplateBlock({
+        templateItem: rawIt,
+        date: day,
+        silentUndo: true,
+      });
+    }
+
+    const decision = evaluateStartTaskStep({
+      item: it,
+      options,
+      activeRunningTask: currentBlock,
+      scheduleBlocks: scheduleBlocks || [],
+      nowMins,
+      defaultDurationMins: defaultTaskDurationMins,
+    });
+
+    if (decision.outcome === 'prompt') {
+      setStartConflictModal({
+        item: it,
+        type: decision.modalType,
+        options: decision.preservedOptions,
+        runningTask: decision.runningTask,
+        nextTask: decision.nextTask,
+        overrunMins: decision.overrunMins,
+        gapMins: decision.gapMins,
+      });
+      return;
+    }
+
     const startHM = toTime(nowMins);
-
-    // 1. Check if another real task is running (do not count background template/ritual blocks)
-    const isRealRunningTask = currentBlock && !currentBlock.isTemplateBlock && currentBlock.blockKind !== 'ritual';
-    if (!options?.mode && isRealRunningTask && currentBlock.id !== it.id) {
-      setStartConflictModal({
-        item: it,
-        type: 'already_running',
-        runningTask: currentBlock,
-      });
-      return;
-    }
-
-    // 1b. PRD v0.3.57 Part H2.4: If task's scheduled start is in the past, ask whether to move to now (default) or keep original time
-    if (it.start && toMins(it.start) < nowMins && options?.keepOriginalTime === undefined) {
-      setStartConflictModal({
-        item: it,
-        type: 'past_time',
-        mode: options?.mode,
-      });
-      return;
-    }
-
-    // 2. If replacing current task, cleanly stop/pause old task and record return point
-    if (options?.mode === 'replace' && currentBlock) {
+    if (decision.shouldReplaceRunning && currentBlock) {
       updateScheduleEntry(
         currentBlock.id,
         {
@@ -680,64 +805,33 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
       );
     }
 
-    // 3. Compute duration
-    const estDur = durationOf(it) || (it.extra as Record<string, unknown> | undefined)?.estimateMins as number | undefined;
-    const upcoming = (scheduleBlocks || [])
-      .filter(b => b.id !== it.id && b.id !== currentBlock?.id && b.status !== 'done' && b.status !== 'dropped' && toMins(b.startTime) > nowMins)
-      .sort((a, b) => a.startTime.localeCompare(b.startTime))[0];
-
-    let dur = 30;
-    const gapMins = upcoming ? (toMins(upcoming.startTime) - nowMins) : undefined;
-
-    if (options?.fitGap && gapMins && gapMins > 0) {
-      dur = gapMins;
-    } else if (estDur) {
-      dur = estDur;
-      if (!options?.fitGap && !options?.mode && gapMins && estDur > gapMins && gapMins > 0) {
-        setStartConflictModal({
-          item: it,
-          type: 'overrun',
-          mode: options?.mode,
-          nextTask: upcoming,
-          overrunMins: estDur - gapMins,
-          gapMins,
-        });
-        return;
-      }
-    } else if (gapMins && gapMins > 0) {
-      dur = gapMins;
-    } else {
-      dur = 30;
-    }
-
-    // 4. Update started item
-    const effectiveStart = (options?.keepOriginalTime && it.start) ? it.start : startHM;
-    const effectiveEnd = (options?.keepOriginalTime && it.end) ? it.end : toTime((nowMins + dur) % 1440);
+    const dur = decision.durationMins;
     const extra = (it.extra as Record<string, unknown> | undefined) || {};
-    const isParallel = options?.mode === 'parallel';
 
     updateScheduleEntry(
       it.id,
       {
-        startTime: effectiveStart,
-        endTime: effectiveEnd,
+        startTime: decision.effectiveStart,
+        endTime: decision.effectiveEnd,
         status: 'in_progress',
         extra: {
           ...extra,
           startedAt: Date.now(),
           estimateMins: dur,
-          parallelOf: isParallel && currentBlock ? currentBlock.id : undefined,
+          parallelOf: decision.isParallel && currentBlock ? currentBlock.id : undefined,
         },
         ...((it.date !== day ? { date: day } : {}) as any),
       },
       { updateDailyCardItem, setBlocks, dailyCardItems }
     );
 
-    // 5. Open mini clock on Mac / mobile with instant timer sync (PRD v0.3.44 Part B2)
+    // PRD v0.3.61 Part I Rule 1: Pin started task as primary clock focus
+    setFocusTaskId(it.id);
+
     openClockWindowWithSync({
       taskId: it.id,
       title: it.text,
-      subtitle: language === 'vi' ? 'Đang thực hiện' : 'In progress',
+      subtitle: t('now.statusInProgress', 'Đang thực hiện'),
       mode: 'task',
       startedAt: Date.now(),
       endsAt: Date.now() + dur * 60000,
@@ -746,7 +840,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
       isCountDown: true,
     });
 
-    showToast?.(language === 'vi' ? `▶ Bắt đầu "${it.text}" (${dur}p)` : `▶ Started "${it.text}" (${dur}m)`);
+    showToast?.(t('journal:startedTaskToast', { title: it.text, mins: dur, defaultValue: `▶ Bắt đầu "${it.text}" (${dur}p)` }));
     setStartConflictModal(null);
   };
 
@@ -895,7 +989,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
       e.preventDefault();
       const rawLines = pasted.split('\n').map(l => l.trim()).filter(Boolean);
       rawLines.forEach(line => {
-        commitQuickLine(line, day, { addDailyCardItem, goals });
+        commitQuickLine(line, day, { addDailyCardItem, goals, defaultDurationMins: defaultTaskDurationMins });
       });
       if (isFlex) setFlexDraft('');
       else setDraft('');
@@ -940,22 +1034,58 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     const p = parseTimedText(draft);
     if (!p.rest && !p.time) return;
 
-    // Use unified commitQuickLine (FIX v0.3.28 A1 & A3: handles #goal, time, duration)
-    const createdId = commitQuickLine(draft, day, { addDailyCardItem, goals });
+    // Use unified commitQuickLine (FIX v0.3.28 A1 & A3 & v0.3.61 H2/H3)
+    const createdId = commitQuickLine(draft, day, {
+      addDailyCardItem,
+      goals,
+      defaultDurationMins: defaultTaskDurationMins,
+    });
     setPill(null);
 
-    // After a duration is set, the next line starts at the next free time (founder flow, 15:45 -> 16:15)
-    const dur = p.durationMins ?? pill ?? undefined;
+    const dur = p.durationMins ?? pill ?? (p.time ? defaultTaskDurationMins : undefined);
     const end = dur && p.time ? toTime(toMins(p.time) + dur) : undefined;
+    if (createdId && p.time) {
+      applyPastTaskBehavior(createdId, p.rest || draft.trim(), p.time, end, dur);
+    }
+
     setDraft(end ? `${nextFreeStart([...timed, { id: createdId || 'new', start: p.time, end } as DailyCardItem], toMins(end))} ` : '');
     if (shouldRefocus) {
       setTimeout(() => inputRef.current?.focus(), 0);
     }
   };
 
-  const saveEdit = (it: DailyCardItem, keepEditing: boolean = false) => {
+  const saveEdit = (it: DailyCardItem & { isTemplateBlock?: boolean }, keepEditing: boolean = false) => {
     const p = parseTimedText(editText);
-    if (!p.rest && !p.time) { removeDailyCardItem(it.id); setEditing(null); return; }
+    if (!p.rest && !p.time) {
+      if (it.isTemplateBlock) {
+        if (!keepEditing) setEditing(null);
+        return;
+      }
+      removeDailyCardItem(it.id);
+      setEditing(null);
+      return;
+    }
+
+    // PRD v0.3.61 Part J4: Day close block allows editing ONLY time and duration (title stays locked)
+    if (it.id === 'b-user-dayclose' || it.id === 'b-ritual-close') {
+      const nextTime = p.time || it.start || '22:30';
+      const nextDur = p.durationMins ?? durationOf(it) ?? 15;
+      const nextEnd = toTime((toMins(nextTime) + nextDur) % 1440);
+      setDayCloseOverrides(prev => ({
+        ...prev,
+        [day]: {
+          ...(prev[day] || {}),
+          time: nextTime,
+          endTime: nextEnd,
+          durationMins: nextDur,
+        },
+      }));
+      if (p.rest && p.rest.trim() !== it.text.trim()) {
+        showToast?.(t('journal:dayCloseTitleLocked', 'Khung Khép lại ngày giữ nguyên tên; đã cập nhật giờ và thời lượng.'));
+      }
+      if (!keepEditing) setEditing(null);
+      return;
+    }
 
     // Goal tag detection on edit (FIX v0.3.28 A3)
     let goalId = it.goalId;
@@ -979,18 +1109,34 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
       }
     }
 
+    // PRD v0.3.61 Part J3: Editing a template block materializes a new concrete DailyCardItem for this day only
+    if (it.isTemplateBlock) {
+      materializeTemplateBlock({
+        templateItem: it,
+        date: day,
+        overrideText: text || it.text,
+        overrideStart: p.time || it.start,
+        overrideDurationMins: p.durationMins,
+      });
+      if (!keepEditing) setEditing(null);
+      return;
+    }
+
     const oldDur = durationOf(it);
     const existingExtra = (it.extra as Record<string, unknown> | undefined) || {};
     const oldEst = typeof existingExtra.estimateMins === 'number' ? existingExtra.estimateMins : undefined;
-    const dur = p.durationMins ?? oldDur ?? oldEst;
+    const dur = p.durationMins ?? oldDur ?? oldEst ?? (p.time ? defaultTaskDurationMins : undefined);
     const oldStartMins = it.start ? toMins(it.start) : null;
     const newStartMins = p.time ? toMins(p.time) : null;
 
     if (p.time) {
-      const newExtra = { ...existingExtra };
+      const newExtra: Record<string, unknown> = { ...existingExtra };
       if (dur) newExtra.estimateMins = dur;
+      if (p.durationMins) {
+        newExtra.isDefaultEstimate = false;
+      }
       const newEnd = dur ? toTime(toMins(p.time) + dur) : undefined;
-      updateDailyCardItem(it.id, {
+      const updated = updateDailyCardItem(it.id, {
         text,
         goalId,
         goalName,
@@ -998,16 +1144,12 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
         milestoneName,
         start: p.time,
         end: newEnd,
+        isDefaultEstimate: p.durationMins ? false : it.isDefaultEstimate,
         extra: newExtra,
       });
-      if (isToday) {
-        updateScheduleEntry(it.id, {
-          title: text,
-          startTime: p.time,
-          endTime: newEnd,
-          goalId,
-          goalName,
-        }, { updateDailyCardItem, setBlocks, dailyCardItems });
+      if (!updated) {
+        showToast?.(t('journal:saveFailed', 'Không lưu được thay đổi. Đã giữ nguyên nội dung để bạn thử lại.'), undefined, 'error');
+        return;
       }
 
       // PRD v0.3.35 E3: Auto-shift subsequent tasks if switch is ON
@@ -1018,13 +1160,14 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
           t.start && 
           toMins(t.start) > oldStartMins &&
           !t.isTemplateBlock &&
+          !(t as any).isScheduledEvent &&
           !boundIds.has(t.id)
         );
 
         for (const subTask of subsequentTasks) {
           if (!subTask.start) continue;
           const subStartMins = toMins(subTask.start) + delta;
-          const subDur = durationOf(subTask) || 30;
+          const subDur = durationOf(subTask) || defaultTaskDurationMins || 30;
           const clampedStartMins = Math.max(0, Math.min(23 * 60 + 30, subStartMins));
           const clampedEndMins = Math.min(23 * 60 + 59, clampedStartMins + subDur);
           const nextStartStr = toTime(clampedStartMins);
@@ -1033,12 +1176,6 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
             start: nextStartStr,
             end: nextEndStr,
           });
-          if (isToday) {
-            updateScheduleEntry(subTask.id, {
-              startTime: nextStartStr,
-              endTime: nextEndStr,
-            }, { updateDailyCardItem, setBlocks, dailyCardItems });
-          }
         }
       }
     } else {
@@ -1049,7 +1186,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
       } else {
         delete newExtra.estimateMins;
       }
-      updateDailyCardItem(it.id, {
+      const updated = updateDailyCardItem(it.id, {
         text,
         goalId,
         goalName,
@@ -1059,12 +1196,9 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
         end: undefined,
         extra: newExtra,
       });
-      if (isToday) {
-        updateScheduleEntry(it.id, {
-          title: text,
-          goalId,
-          goalName,
-        }, { updateDailyCardItem, setBlocks, dailyCardItems });
+      if (!updated) {
+        showToast?.(t('journal:saveFailed', 'Không lưu được thay đổi. Đã giữ nguyên nội dung để bạn thử lại.'), undefined, 'error');
+        return;
       }
     }
     if (!keepEditing) {
@@ -1178,17 +1312,31 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                 updatedText = updatedText.replace(new RegExp(`#${hashFilter}\\b|#${hashFilter}$`), '').trim();
                 if (isEditingLine) setEditText(updatedText);
               }
-              updateScheduleEntry(
-                it.id,
-                {
-                  title: updatedText,
+              if ((it as DailyCardItem & { isTemplateBlock?: boolean }).isTemplateBlock && it.id !== 'b-user-dayclose') {
+                const materialized = materializeTemplateBlock({
+                  templateItem: it as DailyCardItem & { isTemplateBlock?: boolean },
+                  date: day,
+                  overrideText: updatedText,
+                });
+                updateDailyCardItem(materialized.id, {
                   goalId: gId,
                   goalName: gName,
                   milestoneId: mId,
                   milestoneName: mName,
-                },
-                { updateDailyCardItem, setBlocks, dailyCardItems }
-              );
+                });
+              } else {
+                updateScheduleEntry(
+                  it.id,
+                  {
+                    title: updatedText,
+                    goalId: gId,
+                    goalName: gName,
+                    milestoneId: mId,
+                    milestoneName: mName,
+                  },
+                  { updateDailyCardItem, setBlocks, dailyCardItems }
+                );
+              }
               setPickerItemId(null);
               setHashFilter('');
             }}
@@ -1203,7 +1351,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     );
   };
 
-  const renderText = (it: DailyCardItem) =>
+  const renderText = (it: DailyCardItem & { isTemplateBlock?: boolean }) =>
     editing === it.id ? (
       <div className="flex-1 flex items-center gap-2 min-w-0 relative">
         <input
@@ -1270,7 +1418,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
         {savedTooltipId === it.id && (
           <div className="absolute right-0 -top-7 z-30 pointer-events-none flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/90 text-white text-[11px] font-semibold shadow-lg backdrop-blur-xs border border-white/10 animate-in fade-in slide-in-from-bottom-1 duration-150">
             <Check className="w-3 h-3 text-emerald-400 stroke-[2.5]" />
-            <span>{language === 'vi' ? 'Đã cập nhật' : 'Updated'}</span>
+            <span>{t('journal:updated', 'Đã cập nhật')}</span>
           </div>
         )}
         {showCommittedCheckmark === it.id && (
@@ -1281,11 +1429,51 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     ) : (
       <span
         className="flex-1 min-w-0 cursor-text flex items-center flex-wrap gap-1.5"
-        style={{ textDecoration: it.status === 'done' ? 'line-through' : undefined, opacity: it.status === 'done' ? 0.5 : 1 }}
+        style={{
+          textDecoration: it.status === 'done'
+            ? 'line-through'
+            : it.status === 'auto_done'
+              ? 'line-through'
+              : undefined,
+          textDecorationStyle: it.status === 'auto_done' ? 'dotted' : undefined,
+          opacity: it.status === 'done'
+            ? 0.5
+            : it.status === 'auto_done'
+              ? 0.72
+              : it.isTemplateBlock
+                ? 0.68
+                : 1,
+        }}
         onClick={() => { setEditing(it.id); setEditText(lineText(it)); }}
       >
         <span>{it.text.replace(/#\d\b/, '').trim()}</span>
         {priorityOf(it.text) < 99 && <span className="text-xs font-semibold" style={{ color: c.muted }}>#{priorityOf(it.text)}</span>}
+        {it.status === 'auto_done' && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setReviewAutoItemId(reviewAutoItemId === it.id ? null : it.id);
+            }}
+            className="text-[10.5px] px-1.5 py-0.5 rounded-full border border-dashed border-slate-400 text-slate-600 hover:bg-slate-100 font-medium shrink-0 cursor-pointer"
+            title={t('journal:autoElapsed.clickToReview', 'Chạm để xác nhận hoặc chỉnh sửa')}
+          >
+            {t('journal:autoElapsed.badgeAutoDone', 'Ghi hộ')}
+          </button>
+        )}
+        {it.status === 'awaiting_confirm' && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setReviewAutoItemId(reviewAutoItemId === it.id ? null : it.id);
+            }}
+            className="text-[10.5px] px-1.5 py-0.5 rounded-full border border-dashed border-amber-500 text-amber-700 hover:bg-amber-50 font-semibold shrink-0 cursor-pointer"
+            title={t('journal:autoElapsed.clickToReview', 'Chạm để xác nhận hoặc chỉnh sửa')}
+          >
+            {t('journal:autoElapsed.badgeAwaiting', 'Chờ xác nhận')}
+          </button>
+        )}
         {renderGoalBadge(it, false)}
       </span>
     );
@@ -1294,9 +1482,24 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
   const freeTotal = gaps.reduce((s, g) => s + g.mins, 0);
 
   const handleToggleItem = (it: DailyCardItem & { isTemplateBlock?: boolean }) => {
+    if (it.id === 'b-user-dayclose' || it.id === 'b-ritual-close') {
+      openCloseDayModalForDate(day);
+      return;
+    }
+    if (it.status === 'auto_done' || it.status === 'awaiting_confirm') {
+      updateDailyCardItem(it.id, {
+        status: 'done',
+        confirmedAt: Date.now(),
+      });
+      setReviewAutoItemId(null);
+      return;
+    }
     if (it.isTemplateBlock) {
-      const nextStatus = it.status === 'done' ? 'planned' : 'done';
-      updateScheduleEntry(it.id, { status: nextStatus }, { updateDailyCardItem, setBlocks, dailyCardItems });
+      materializeTemplateBlock({
+        templateItem: it,
+        date: day,
+        overrideStatus: it.status === 'done' ? 'open' : 'done',
+      });
     } else {
       toggleDailyCardItem(it.id);
     }
@@ -1439,10 +1642,10 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
         />
       )}
 
-      {/* Part E3.3 / v0.3.35 A3.4: Summary line (combined with 1-line quote when sticker is collapsed) */}
+      {/* Part E3.3 / v0.3.35 A3.4 / v0.3.61 Part J2: Summary line counts only real tasks */}
       <div className="flex items-center justify-between text-xs px-1 gap-2" style={{ color: c.muted }}>
         <span className="text-[11.5px] font-semibold shrink-0">
-          {timed.length} việc có giờ · {flex.length} linh động
+          {realTimedCount} {t('journal:summary.timedLabel', 'việc có giờ')} · {flex.length} {t('journal:summary.flexLabel', 'linh động')}
         </span>
         {isStickerCollapsed && (
           <div className="flex-1 min-w-0">
@@ -1466,9 +1669,99 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
           className="text-[11px] hover:underline cursor-pointer shrink-0"
           style={{ color: c.ink }}
         >
-          {showTemplateBlocks ? 'Ẩn khung cố định' : 'Hiện khung cố định'}
+          {showTemplateBlocks ? t('journal:template.hide', 'Ẩn khung cố định') : t('journal:template.show', 'Hiện khung cố định')}
         </button>
       </div>
+
+      {/* PRD v0.3.61 Part E7: Past unclosed day status banner & one-click Day Close trigger */}
+      {day < today && getDayCloseStatus(closedDays, day) !== 'closed' && (
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border border-dashed border-amber-400/70 bg-amber-50/70 text-xs text-amber-900">
+          <span className="font-medium">
+            {t('journal:dayClose.pastUnclosedBanner', 'Ngày này chưa khép')}
+          </span>
+          <button
+            type="button"
+            onClick={() => openCloseDayModalForDate(day)}
+            className="font-semibold underline underline-offset-2 text-amber-950 hover:opacity-80 cursor-pointer shrink-0"
+          >
+            {t('journal:dayClose.closeThisDayCta', 'Khép ngày này')}
+          </button>
+        </div>
+      )}
+
+      {/* PRD v0.3.61 Part H5: One-click confirm all auto-recorded tasks of this day */}
+      {autoConfirmableItems.length > 0 && (
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border border-dashed border-slate-300 bg-white/70 text-xs text-slate-700">
+          <span>
+            {t('journal:autoElapsed.dayPendingCount', {
+              count: autoConfirmableItems.length,
+              defaultValue: `Có ${autoConfirmableItems.length} việc tự ghi nhận khi hết giờ`,
+            })}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const snapshot = autoConfirmableItems.map(i => ({ id: i.id, status: i.status, confirmedAt: i.confirmedAt }));
+              const ts = Date.now();
+              autoConfirmableItems.forEach(i => {
+                updateDailyCardItem(i.id, { status: 'done', confirmedAt: ts });
+              });
+              showToast?.(
+                t('journal:autoElapsed.confirmedAllToast', {
+                  count: autoConfirmableItems.length,
+                  defaultValue: `Đã xác nhận ${autoConfirmableItems.length} việc đã xong`,
+                }),
+                () => {
+                  snapshot.forEach(s => {
+                    updateDailyCardItem(s.id, { status: s.status, confirmedAt: s.confirmedAt });
+                  });
+                },
+                'confirmation',
+                t('common.undo', 'Hoàn tác')
+              );
+            }}
+            className="font-semibold underline underline-offset-2 text-slate-900 hover:opacity-80 cursor-pointer shrink-0"
+          >
+            {t('journal:autoElapsed.confirmAllDay', 'Xác nhận tất cả của ngày này')}
+          </button>
+        </div>
+      )}
+
+      {/* PRD v0.3.61 Part H3: Inline prompt when added timed task started before now and hasn't ended yet */}
+      {ongoingPastPrompt && (
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border border-blue-200 bg-blue-50/80 text-xs text-blue-900">
+          <span className="font-medium truncate">
+            {t('journal:autoElapsed.ongoingQuestion', {
+              start: ongoingPastPrompt.start,
+              defaultValue: `Bạn đang làm việc này từ ${ongoingPastPrompt.start}?`,
+            })}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const dur = Math.max(5, (toMins(ongoingPastPrompt.end) - toMins(ongoingPastPrompt.start) + 1440) % 1440 || defaultTaskDurationMins || 30);
+                updateDailyCardItem(ongoingPastPrompt.itemId, {
+                  status: 'in_progress',
+                  extra: { startedAt: Date.now(), estimateMins: dur },
+                });
+                setFocusTaskId(ongoingPastPrompt.itemId);
+                setOngoingPastPrompt(null);
+              }}
+              className="px-2 py-0.5 rounded-lg bg-[var(--taio-brand)] text-[var(--taio-on-brand)] font-semibold cursor-pointer"
+            >
+              {t('journal:autoElapsed.yesRunning', 'Đúng, đang làm')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setOngoingPastPrompt(null)}
+              className="text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              {t('journal:autoElapsed.justNote', 'Chỉ ghi giờ')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Part A2 #4 & v0.3.58 Part C3-C4: Leftover tasks banner with expandable list */}
       {leftover.length > 0 && (() => {
@@ -1737,17 +2030,17 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
               <button title="Chạm để đánh dấu xong" onClick={() => handleToggleItem(it)}
                 className="font-semibold tabular-nums shrink-0 cursor-pointer" style={{ color: c.ink }}>{it.start}</button>
               {it.isTemplateBlock && (
-                <span className="shrink-0 text-xs" title="Khung cố định theo lịch mẫu">🔁</span>
+                <Repeat className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-label={t('journal:template.fixedLabel', 'Khung cố định theo lịch mẫu')} />
               )}
               {renderText(it)}
               {isNowRunning ? (
                 <>
                   <span className="shrink-0 text-[10.5px] px-1.5 py-0.5 rounded bg-black/5 text-slate-500 font-normal select-none">
-                    đang làm
+                    {t('journal:runningTag', 'đang làm')}
                   </span>
                   <button
                     type="button"
-                    title={language === 'vi' ? 'Dừng / Kết thúc việc này' : 'Stop / End task'}
+                    title={t('journal:stopTaskTitle', 'Dừng / Kết thúc việc này')}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleStopRunningItem(it);
@@ -1757,10 +2050,10 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                     <Square className="w-3 h-3 fill-rose-700 stroke-none" />
                   </button>
                 </>
-              ) : (it.status !== 'done' && it.status !== 'dropped') ? (
+              ) : (it.status !== 'done' && it.status !== 'dropped' && it.status !== 'auto_done' && it.status !== 'awaiting_confirm') ? (
                 <button
                   type="button"
-                  title={language === 'vi' ? 'Bắt đầu việc này ngay' : 'Start this task now'}
+                  title={t('journal:startTaskTitle', 'Bắt đầu việc này ngay')}
                   onClick={(e) => {
                     e.stopPropagation();
                     handleStartItemNow(it);
@@ -1894,6 +2187,70 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
               )}
               {renderRowActionsMenu(it, 'group-hover/row')}
             </div>
+
+            {/* PRD v0.3.61 Part H5: Inline 4-option confirm/review panel for auto_done & awaiting_confirm items */}
+            {(reviewAutoItemId === it.id && (it.status === 'auto_done' || it.status === 'awaiting_confirm')) && (
+              <div className="ml-6 my-1 px-2.5 py-2 rounded-xl border border-dashed border-slate-300 bg-white/90 text-xs flex flex-wrap items-center gap-1.5 shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateDailyCardItem(it.id, { status: 'done', confirmedAt: Date.now() });
+                    setReviewAutoItemId(null);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold cursor-pointer"
+                >
+                  {t('journal:autoElapsed.optConfirmed', 'Đúng, đã xong')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prevSnapshot = { status: it.status, start: it.start, end: it.end, recordSource: it.recordSource, extra: it.extra };
+                    const cleanExtra = { ...((it.extra as Record<string, unknown> | undefined) || {}) };
+                    delete cleanExtra.actualMinutes;
+                    delete cleanExtra.recordSource;
+                    updateDailyCardItem(it.id, {
+                      status: 'open',
+                      start: undefined,
+                      end: undefined,
+                      recordSource: 'user',
+                      confirmedAt: undefined,
+                      extra: cleanExtra,
+                    });
+                    setReviewAutoItemId(null);
+                    showToast?.(
+                      t('journal:autoElapsed.clearedTimeToast', 'Đã bỏ giờ tự ghi và chuyển việc về Mở'),
+                      () => updateDailyCardItem(it.id, prevSnapshot),
+                      'confirmation',
+                      t('common.undo', 'Hoàn tác')
+                    );
+                  }}
+                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium cursor-pointer"
+                >
+                  {t('journal:autoElapsed.optNotDone', 'Chưa làm')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewAutoItemId(null);
+                    setEditing(it.id);
+                    setEditText(lineText(it));
+                  }}
+                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium cursor-pointer"
+                >
+                  {t('journal:autoElapsed.optEditDuration', 'Sửa thời lượng')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateDailyCardItem(it.id, { status: 'left', confirmedAt: Date.now() });
+                    setReviewAutoItemId(null);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-medium cursor-pointer"
+                >
+                  {t('journal:autoElapsed.optContinueLater', 'Cần làm tiếp')}
+                </button>
+              </div>
+            )}
 
             {/* PRD v0.3.35 Part D & v0.3.37 Part F: SubTask list for timed item */}
             {(expandedSubTaskIds.has(it.id) || autoFocusSubTaskId === it.id || subTaskInputOpenId === it.id) && (
@@ -2387,18 +2744,18 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                 <div className="space-y-1.5 pt-1">
                   <button
                     type="button"
-                    onClick={() => handleStartItemNow(startConflictModal.item, { mode: 'replace' })}
+                    onClick={() => handleStartItemNow(startConflictModal.item, { ...startConflictModal.options, mode: 'replace', alreadyRunningConfirmed: true })}
                     className="w-full py-2.5 px-3 rounded-xl bg-[var(--taio-brand)] hover:bg-[var(--taio-brand-hover)] text-[var(--taio-on-brand)] font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs taio-btn-primary"
                   >
-                    <span>{language === 'vi' ? 'Thay việc đang làm (Tạm dừng việc cũ)' : 'Replace (Pause previous)'}</span>
+                    <span>{t('now.replaceTask', 'Thay việc đang làm (Tạm dừng việc cũ)')}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleStartItemNow(startConflictModal.item, { mode: 'parallel' })}
+                    onClick={() => handleStartItemNow(startConflictModal.item, { ...startConflictModal.options, mode: 'parallel', alreadyRunningConfirmed: true })}
                     className="w-full py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <span className="font-mono font-bold text-slate-500">∥</span>
-                    <span>{language === 'vi' ? 'Làm kèm (Hai việc cùng lúc)' : 'Run together in parallel'}</span>
+                    <span>{t('now.runParallel', 'Làm kèm (Hai việc cùng lúc)')}</span>
                   </button>
                   <button
                     type="button"
@@ -2408,7 +2765,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                     }}
                     className="w-full py-1.5 text-center text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
                   >
-                    {language === 'vi' ? 'Hủy' : 'Cancel'}
+                    {t('now.cancel', 'Huỷ')}
                   </button>
                 </div>
               </>
@@ -2431,14 +2788,14 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                 <div className="space-y-1.5 pt-1">
                   <button
                     type="button"
-                    onClick={() => handleStartItemNow(startConflictModal.item, { mode: startConflictModal.mode, keepOriginalTime: false })}
+                    onClick={() => handleStartItemNow(startConflictModal.item, { ...startConflictModal.options, keepOriginalTime: false, pastTimeConfirmed: true })}
                     className="w-full py-2.5 px-3 rounded-xl bg-[var(--taio-brand)] hover:bg-[var(--taio-brand-hover)] text-[var(--taio-on-brand)] font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs taio-btn-primary"
                   >
                     <span>{t('now.moveToNow', { now: toTime(nowMins), defaultValue: `Dời về bây giờ (${toTime(nowMins)})` })}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleStartItemNow(startConflictModal.item, { mode: startConflictModal.mode, keepOriginalTime: true })}
+                    onClick={() => handleStartItemNow(startConflictModal.item, { ...startConflictModal.options, keepOriginalTime: true, pastTimeConfirmed: true })}
                     className="w-full py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <span>{t('now.keepOriginalTime', { time: startConflictModal.item.start, defaultValue: `Giữ nguyên giờ đặt (${startConflictModal.item.start})` })}</span>
@@ -2459,34 +2816,37 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
               <>
                 <div className="flex items-center gap-2 text-amber-700 font-bold text-xs uppercase tracking-wide">
                   <AlertTriangle className="w-4 h-4 text-amber-600" />
-                  <span>{language === 'vi' ? 'Cảnh báo lấn giờ' : 'Schedule Overrun Warning'}</span>
+                  <span>{t('now.overtimeWarningTitle', 'Cảnh báo lấn giờ')}</span>
                 </div>
                 <div className="text-xs space-y-1 text-slate-700">
                   <p className="font-semibold text-slate-900">
-                    {language === 'vi'
-                      ? `Sẽ lấn ${startConflictModal.overrunMins}p sang: "${startConflictModal.nextTask?.title}"`
-                      : `Will overrun ${startConflictModal.overrunMins}m into: "${startConflictModal.nextTask?.title}"`}
+                    {t('now.overrunBody', {
+                      mins: startConflictModal.overrunMins,
+                      nextTitle: startConflictModal.nextTask?.title,
+                      defaultValue: `Sẽ lấn ${startConflictModal.overrunMins}p sang: "${startConflictModal.nextTask?.title}"`,
+                    })}
                   </p>
                   <p className="text-slate-500 text-[11px]">
-                    {language === 'vi'
-                      ? `Khoảng trống chỉ còn ${startConflictModal.gapMins} phút tới việc tiếp theo.`
-                      : `Only ${startConflictModal.gapMins} minutes remaining before next task.`}
+                    {t('now.overrunGapLeft', {
+                      mins: startConflictModal.gapMins,
+                      defaultValue: `Khoảng trống chỉ còn ${startConflictModal.gapMins} phút tới việc tiếp theo.`,
+                    })}
                   </p>
                 </div>
                 <div className="space-y-1.5 pt-1">
                   <button
                     type="button"
-                    onClick={() => handleStartItemNow(startConflictModal.item, { fitGap: true, mode: startConflictModal.mode })}
+                    onClick={() => handleStartItemNow(startConflictModal.item, { ...startConflictModal.options, fitGap: true, overrunConfirmed: true })}
                     className="w-full py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                   >
-                    <span>{language === 'vi' ? `Cắt cho vừa (${startConflictModal.gapMins}p)` : `Fit to gap (${startConflictModal.gapMins}m)`}</span>
+                    <span>{t('now.fitGapBtn', { mins: startConflictModal.gapMins, defaultValue: `Cắt cho vừa (${startConflictModal.gapMins}p)` })}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleStartItemNow(startConflictModal.item, { fitGap: false, mode: startConflictModal.mode })}
+                    onClick={() => handleStartItemNow(startConflictModal.item, { ...startConflictModal.options, fitGap: false, overrunConfirmed: true })}
                     className="w-full py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <span>{language === 'vi' ? 'Vẫn bắt đầu' : 'Start anyway'}</span>
+                    <span>{t('now.startAnywayBtn', 'Vẫn bắt đầu')}</span>
                   </button>
                   <button
                     type="button"
@@ -2496,7 +2856,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                     }}
                     className="w-full py-1.5 text-center text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
                   >
-                    {language === 'vi' ? 'Hủy' : 'Cancel'}
+                    {t('now.cancel', 'Huỷ')}
                   </button>
                 </div>
               </>

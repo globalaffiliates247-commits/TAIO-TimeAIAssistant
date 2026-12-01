@@ -20,7 +20,9 @@
     "apply": "Áp dụng",
     "finish": "Hoàn tất",
     "expand": "Mở rộng",
-    "collapse": "Thu gọn"
+    "collapse": "Thu gọn",
+    "undo": "Hoàn tác",
+    "back": "Quay lại"
   },
   "navbar": {
     "goals": "Mục tiêu"

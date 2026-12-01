@@ -21,11 +21,13 @@ import {
 } from 'lucide-react';
 import { MotivationSticker } from '@/features/motivation';
 import { findDayToClose, formatDayCloseTitle } from '@/features/dayclose';
-import { getDeviceCalendarDate, timeToMinutes } from '@/core/clock';
+import { getDeviceCalendarDate, getDeviceTimeMinutes, timeToMinutes } from '@/core/clock';
 import { formatDuration } from '@/i18n/format';
+import { useT } from '@/i18n/useT';
 import { isCoolPalette } from '../types';
 
 export const CloseDayModal: React.FC = () => {
+  const { t } = useT();
   const { 
     closeDayModalOpen, 
     setCloseDayModalOpen, 
@@ -40,6 +42,8 @@ export const CloseDayModal: React.FC = () => {
     passiveSuggestions,
     setIsActiveCaptureOpen,
     closedDays,
+    closeDayTargetDate,
+    dayCloseConfig,
     language,
   } = useApp();
 
@@ -48,31 +52,48 @@ export const CloseDayModal: React.FC = () => {
   const [tomorrowTask, setTomorrowTask] = useState<string>('');
   const [selectedGoalId, setSelectedGoalId] = useState<string>(goals[0]?.id || '');
   const [closeMethod, setCloseMethod] = useState<'quick' | 'step_by_step'>('quick');
+  const [confirmEarlyQuickClose, setConfirmEarlyQuickClose] = useState(false);
 
   if (!closeDayModalOpen) return null;
 
   const today = getDeviceCalendarDate();
-  const dayToCloseInfo = findDayToClose(dailyCardItems, closedDays, today);
-  const targetDate = dayToCloseInfo ? dayToCloseInfo.targetDate : today;
+  const nowMins = getDeviceTimeMinutes();
+  const closeTargetMins = dayCloseConfig.enabled ? timeToMinutes(dayCloseConfig.time || '22:30') : 22 * 60 + 30;
+  const dayToCloseInfo = findDayToClose(dailyCardItems, closedDays, today, {
+    preferredDate: closeDayTargetDate,
+    nowMins,
+    closeTargetMins,
+  });
+  const targetDate = dayToCloseInfo ? dayToCloseInfo.targetDate : (closeDayTargetDate || today);
   const isPastDay = targetDate < today;
+  const isEarlyTodayClose = targetDate === today && nowMins < closeTargetMins;
   const pendingCardItems = dayToCloseInfo 
     ? dayToCloseInfo.unfinishedItems 
-    : dailyCardItems.filter(i => i.date === targetDate && i.status === 'open');
+    : dailyCardItems.filter(i => i.date === targetDate && i.status !== 'done' && i.status !== 'auto_done' && i.status !== 'dropped' && i.status !== 'carried');
 
   const completedBlocks = blocks.filter(b => b.status === 'done');
   const modalTitle = formatDayCloseTitle(targetDate, language === 'vi');
 
   const onConfirmClose = () => {
+    setConfirmEarlyQuickClose(false);
     handleCloseDay(tomorrowTask, targetDate);
   };
 
-  const handleQuickClose = () => {
-    // v0.3.34 Part A2.5: Fast 1-tap close
+  const executeQuickClose = () => {
     for (const item of pendingCardItems) {
       carryOverItem(item.id, isPastDay ? 'today' : 'tomorrow');
     }
     const finalFirstTask = tomorrowTask.trim() || (pendingCardItems[0]?.text || '');
+    setConfirmEarlyQuickClose(false);
     handleCloseDay(finalFirstTask, targetDate);
+  };
+
+  const handleQuickClose = () => {
+    if (isEarlyTodayClose && !confirmEarlyQuickClose) {
+      setConfirmEarlyQuickClose(true);
+      return;
+    }
+    executeQuickClose();
   };
 
   return (
@@ -170,16 +191,20 @@ export const CloseDayModal: React.FC = () => {
             {/* PRD v0.3.33 Part F1.4 & F3.9: Day close summary line */}
             {(() => {
               const targetDayItems = dailyCardItems.filter(i => i.date === targetDate);
-              const totalPlanned = targetDayItems.length || blocks.length;
-              const doneCount = targetDayItems.filter(i => i.status === 'done').length || completedBlocks.length;
+              const totalPlanned = targetDayItems.length;
+              const doneCount = targetDayItems.filter(i => i.status === 'done' || i.status === 'auto_done').length;
               const droppedCount = targetDayItems.filter(i => i.status === 'dropped').length;
               const carriedCount = targetDayItems.filter(i => i.status === 'carried').length;
               return (
                 <div className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-between shadow-2xs">
                   <span>
-                    {language === 'vi'
-                      ? `Đã xếp ${totalPlanned} việc · xong ${doneCount} · bỏ qua ${droppedCount} · dời ${carriedCount}`
-                      : `Planned ${totalPlanned} tasks · done ${doneCount} · dropped ${droppedCount} · migrated ${carriedCount}`}
+                    {t('dayclose.summaryCounts', {
+                      total: totalPlanned,
+                      done: doneCount,
+                      dropped: droppedCount,
+                      carried: carriedCount,
+                      defaultValue: `Đã xếp ${totalPlanned} việc · xong ${doneCount} · bỏ qua ${droppedCount} · dời ${carriedCount}`,
+                    })}
                   </span>
                 </div>
               );
@@ -188,18 +213,18 @@ export const CloseDayModal: React.FC = () => {
             <div className="grid grid-cols-2 gap-2 text-xs pt-1">
               <div className="p-3 rounded-xl bg-white border border-slate-200 shadow-xs">
                 <span className="text-slate-500 text-[11px] block">
-                  {language === 'vi' ? 'Nhiệm vụ hoàn thành:' : 'Completed tasks:'}
+                  {t('dayclose.completedTasksLabel', 'Nhiệm vụ hoàn thành:')}
                 </span>
                 <p className="font-extrabold text-emerald-600 text-sm mt-0.5">
-                  {completedBlocks.length} {language === 'vi' ? 'khối việc' : 'blocks'}
+                  {dailyCardItems.filter(i => i.date === targetDate && (i.status === 'done' || i.status === 'auto_done')).length} {t('dayclose.tasksUnit', 'việc')}
                 </p>
               </div>
               <div className="p-3 rounded-xl bg-white border border-slate-200 shadow-xs">
                 <span className="text-slate-500 text-[11px] block">
-                  {language === 'vi' ? 'Tập trung chất lượng:' : 'Deep focus:'}
+                  {t('dayclose.deepFocusLabel', 'Tập trung chất lượng:')}
                 </span>
                 {(() => {
-                  const targetDayCards = dailyCardItems.filter(i => i.date === targetDate && i.status === 'done');
+                  const targetDayCards = dailyCardItems.filter(i => i.date === targetDate && (i.status === 'done' || i.status === 'auto_done'));
                   const deepMinutes = targetDayCards.reduce((acc, c) => {
                     const extra = (c.extra as Record<string, unknown> | undefined) || {};
                     const est = typeof extra.actualMinutes === 'number'
@@ -208,10 +233,10 @@ export const CloseDayModal: React.FC = () => {
                         ? extra.estimateMins
                         : (c.start && c.end ? (timeToMinutes(c.end) - timeToMinutes(c.start) + 1440) % 1440 : 30));
                     return acc + est;
-                  }, 0) || 150;
+                  }, 0);
                   return (
                     <p className={`font-extrabold text-sm mt-0.5 ${isCool ? 'text-blue-600' : 'text-[var(--taio-brand)]'}`}>
-                      {formatDuration(deepMinutes, language)} {language === 'vi' ? 'việc sâu' : 'deep work'}
+                      {formatDuration(deepMinutes, language)}
                     </p>
                   );
                 })()}
@@ -246,18 +271,46 @@ export const CloseDayModal: React.FC = () => {
                   ? `Toàn bộ ${pendingCardItems.length} việc còn dở sẽ được tự động dời sang ${isPastDay ? 'hôm nay' : 'ngày mai'}. Bạn có thể thảnh thơi nghỉ ngơi tối nay.`
                   : `All ${pendingCardItems.length} open tasks will be automatically migrated to ${isPastDay ? 'today' : 'tomorrow'}.`}
               </p>
-              <button
-                type="button"
-                onClick={handleQuickClose}
-                className="w-full py-3 px-4 rounded-xl bg-[var(--taio-brand)] hover:bg-[var(--taio-brand-hover)] text-[var(--taio-on-brand)] font-bold text-sm shadow-md flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.99] taio-btn-primary"
-              >
-                <span>
-                  {isPastDay
-                    ? (language === 'vi' ? 'Khép nhanh & Dời sang hôm nay' : 'Fast Close & Move to Today')
-                    : (language === 'vi' ? 'Khép nhanh & Dời sang ngày mai' : 'Fast Close & Move to Tomorrow')}
-                </span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              {confirmEarlyQuickClose ? (
+                <div className="p-3 rounded-xl bg-white border border-amber-300 space-y-2 text-xs text-slate-800">
+                  <p className="font-semibold">
+                    {t('dayclose.earlyCloseConfirmBody', {
+                      time: dayCloseConfig.time || '22:30',
+                      count: pendingCardItems.length,
+                      defaultValue: `Chưa tới giờ khép (${dayCloseConfig.time || '22:30'}). Hôm nay còn ${pendingCardItems.length} việc đang chờ — khép sớm bây giờ?`,
+                    })}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={executeQuickClose}
+                      className="flex-1 py-2 px-3 rounded-lg bg-[var(--taio-brand)] text-[var(--taio-on-brand)] font-bold cursor-pointer"
+                    >
+                      {t('dayclose.earlyCloseConfirmCta', 'Khép sớm bây giờ')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEarlyQuickClose(false)}
+                      className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                    >
+                      {t('dayclose.keepUntilTonight', 'Để tối nay')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleQuickClose}
+                  className="w-full py-3 px-4 rounded-xl bg-[var(--taio-brand)] hover:bg-[var(--taio-brand-hover)] text-[var(--taio-on-brand)] font-bold text-sm shadow-md flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.99] taio-btn-primary"
+                >
+                  <span>
+                    {isPastDay
+                      ? (language === 'vi' ? 'Khép nhanh & Dời sang hôm nay' : 'Fast Close & Move to Today')
+                      : (language === 'vi' ? 'Khép nhanh & Dời sang ngày mai' : 'Fast Close & Move to Tomorrow')}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              )}
             </div>
           ) : (
             /* Carry-over (Migration) for uncompleted items (Part B2 #5) */
