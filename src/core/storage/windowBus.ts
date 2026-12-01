@@ -2,9 +2,10 @@
 'use client';
 
 export interface WindowBusMessage {
-  dataset: 'sticky' | 'dailyCardItems' | 'blocks' | 'goals' | 'dayReviews' | (string & {});
+  dataset: 'sticky' | 'dailyCardItems' | 'blocks' | 'goals' | 'dayReviews' | 'closedDays' | 'focusTaskId' | 'taskFocusSync' | 'clockSyncRequest' | 'inbox' | 'lists' | 'listItems' | (string & {});
   timestamp: number;
   senderId: string;
+  msgId?: string;
   payload?: any;
 }
 
@@ -19,6 +20,30 @@ const STORAGE_SYNC_KEY = 'taio_window_bus_storage_event';
 
 let channel: BroadcastChannel | null = null;
 const listeners = new Set<WindowBusListener>();
+const seenMsgIds: string[] = [];
+const seenMsgIdSet = new Set<string>();
+
+function isDuplicateMessage(msg: WindowBusMessage): boolean {
+  const key = msg.msgId || `${msg.senderId}:${msg.timestamp}:${msg.dataset}`;
+  if (seenMsgIdSet.has(key)) return true;
+  seenMsgIdSet.add(key);
+  seenMsgIds.push(key);
+  if (seenMsgIds.length > 100) {
+    const oldest = seenMsgIds.shift();
+    if (oldest) seenMsgIdSet.delete(oldest);
+  }
+  return false;
+}
+
+function dispatchToListeners(msg: WindowBusMessage): void {
+  if (!msg || typeof msg !== 'object' || !msg.senderId || msg.senderId === SENDER_ID) return;
+  if (isDuplicateMessage(msg)) return;
+  listeners.forEach((fn) => {
+    try {
+      fn(msg);
+    } catch {}
+  });
+}
 
 // A4: Track currently focused/active editing item id to prevent cursor jumping
 const activeEditingMap = new Map<string, string>();
@@ -46,14 +71,7 @@ if (typeof window !== 'undefined') {
       channel = new BroadcastChannel(CHANNEL_NAME);
       channel.onmessage = (event) => {
         try {
-          const msg = event.data as WindowBusMessage;
-          if (msg && typeof msg === 'object' && msg.senderId && msg.senderId !== SENDER_ID) {
-            listeners.forEach((fn) => {
-              try {
-                fn(msg);
-              } catch {}
-            });
-          }
+          dispatchToListeners(event.data as WindowBusMessage);
         } catch {}
       };
     }
@@ -65,14 +83,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e: StorageEvent) => {
     if (e.key === STORAGE_SYNC_KEY && e.newValue) {
       try {
-        const msg = JSON.parse(e.newValue) as WindowBusMessage;
-        if (msg && typeof msg === 'object' && msg.senderId && msg.senderId !== SENDER_ID) {
-          listeners.forEach((fn) => {
-            try {
-              fn(msg);
-            } catch {}
-          });
-        }
+        dispatchToListeners(JSON.parse(e.newValue) as WindowBusMessage);
       } catch {}
     }
   });
@@ -85,10 +96,12 @@ export function broadcastWindowBus(
   dataset: WindowBusMessage['dataset'],
   payload?: any
 ): void {
+  const nowTs = Date.now();
   const msg: WindowBusMessage = {
     dataset,
-    timestamp: Date.now(),
+    timestamp: nowTs,
     senderId: SENDER_ID,
+    msgId: `${SENDER_ID}-${nowTs}-${Math.random().toString(36).slice(2, 7)}`,
     payload,
   };
 

@@ -110,7 +110,7 @@ export function resolveActiveTask(
   // Rule 3: Real user task whose scheduled time window covers `now` (not done/dropped/partly_done/auto_done)
   if (!activeTask) {
     const inFrameUserTasks = (scheduleBlocks || []).filter(b => {
-      if (b.isTemplateBlock || b.blockKind === 'ritual') return false;
+      if (b.isTemplateBlock || b.blockKind === 'ritual' || b.taskSource === 'template_schedule') return false;
       if (
         b.status === 'done' ||
         b.status === 'dropped' ||

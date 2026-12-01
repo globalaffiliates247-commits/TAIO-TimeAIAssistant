@@ -98,6 +98,8 @@
   let isPinned = true;
   let currentMode = 'gap';
   let currentTaskId = null;
+  let lastSeq = -1;
+  let currentSuggestionTemplateId = '';
   let currentQuote = CLOCK_I18N.vi.defaultQuote;
   let currentLang = 'vi';
   let viewMode = 'bar';
@@ -131,6 +133,8 @@
   const ringTitle = document.getElementById('ringTitle');
   const barSubtitle = document.getElementById('barSubtitle');
   const ringSubtitle = document.getElementById('ringSubtitle');
+  const barSuggestion = document.getElementById('barSuggestion');
+  const ringSuggestion = document.getElementById('ringSuggestion');
   const barDigits = document.getElementById('barDigits');
   const ringDigits = document.getElementById('ringDigits');
   const ringSubText = document.getElementById('ringSubText');
@@ -265,6 +269,20 @@
   btnJournal?.addEventListener('click', triggerOpenJournal);
   barTitle?.addEventListener('click', triggerOpenJournal);
   ringTitle?.addEventListener('click', triggerOpenJournal);
+  [barSuggestion, ringSuggestion].forEach((el) => {
+    if (!el || typeof el.addEventListener !== 'function') return;
+    el.addEventListener('click', () => {
+      try {
+        if (currentSuggestionTemplateId && window.taioAPI && window.taioAPI.sendTimerAction) {
+          window.taioAPI.sendTimerAction({ type: 'add-suggested-template', templateId: currentSuggestionTemplateId });
+        } else {
+          triggerOpenJournal();
+        }
+      } catch (err) {
+        reportError(err, 'suggestion click');
+      }
+    });
+  });
 
   // Pin toggle
   btnPin?.addEventListener('click', () => {
@@ -448,6 +466,10 @@
   window.updateUI = function(data) {
     try {
       if (!data) return;
+      if (typeof data.seq === 'number') {
+        if (data.seq < lastSeq) return;
+        lastSeq = data.seq;
+      }
       lastData = data;
       currentMode = data.mode || (typeof data.endsAt === 'number' && data.endsAt > 0 ? 'task' : 'gap');
       currentTaskId = data.taskId || null;
@@ -510,6 +532,25 @@
       } else if (barFreeTimerRow) {
         barFreeTimerRow.style.display = 'none';
       }
+
+      const isIdleMode = currentMode === 'gap' || currentMode === 'template_or_current';
+      const sugText = isIdleMode && data.suggestionText ? String(data.suggestionText) : '';
+      const sugTplId = isIdleMode && data.suggestionTemplateId ? String(data.suggestionTemplateId) : '';
+      currentSuggestionTemplateId = sugTplId;
+      const sugLabel = sugText
+        ? (currentLang === 'en' ? `Suggested: ${sugText} · Add` : `Gợi ý: ${sugText} · Thêm`)
+        : '';
+
+      [barSuggestion, ringSuggestion].forEach((el) => {
+        if (!el) return;
+        if (sugLabel) {
+          el.innerText = sugLabel;
+          if (el.style) el.style.display = 'inline-block';
+        } else {
+          if (el.style) el.style.display = 'none';
+          el.innerText = '';
+        }
+      });
 
       // Display strings per I2.3
       if (currentMode === 'template_or_current') {

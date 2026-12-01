@@ -254,17 +254,7 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
     if (typeof window !== 'undefined') {
       window.localStorage.setItem('taio_lockscreen_clock_enabled', String(next));
       if (next) {
-        openClockWindowWithSync({
-          taskId: state.block?.id || null,
-          title: state.title,
-          subtitle: state.subtitle,
-          startedAt: state.startedAt,
-          endsAt: state.endsAt,
-          mode: state.mode,
-          remaining: formatDurationClock(state.remainingSeconds),
-          lang: language,
-          isCountDown: state.isCountDown ?? true,
-        });
+        openClockWindowWithSync();
       }
     }
     showToast?.(next 
@@ -792,7 +782,7 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
                         {t('now.routineSuggestionLabel', 'Khung cố định gợi ý')}
                       </span>
                       <span className="font-semibold text-slate-700 truncate block">
-                        {state.suggestedTemplateItem.title} ({state.suggestedTemplateItem.freeStart}–{state.suggestedTemplateItem.freeEnd})
+                        {language === 'en' ? 'Suggested:' : 'Gợi ý:'} {state.suggestedTemplateItem.title} ({state.suggestedTemplateItem.freeStart}–{state.suggestedTemplateItem.freeEnd})
                       </span>
                     </div>
                     <button

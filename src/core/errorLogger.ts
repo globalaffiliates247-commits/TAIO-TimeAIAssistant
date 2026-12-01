@@ -36,6 +36,7 @@ const ERROR_LOG_KEY = 'app_error_journal_v1';
 const LONGTASK_LOG_KEY = 'app_longtask_journal_v1';
 const DIAGNOSTIC_LOG_KEY = 'app_diagnostic_journal_v1';
 const MAX_LOG_ENTRIES = 20;
+const MAX_DIAGNOSTIC_ENTRIES = 60;
 
 let currentActiveTab = 'now';
 let isSyncRunningGetter: () => boolean = () => false;
@@ -123,8 +124,11 @@ export function logDiagnosticEvent(category: string, detail: string) {
       version: VERSION_LABEL,
     };
     const current = getDiagnosticEvents();
-    const next = [entry, ...current].slice(0, MAX_LOG_ENTRIES);
+    const next = [entry, ...current].slice(0, MAX_DIAGNOSTIC_ENTRIES);
     setStorageItemSync(DIAGNOSTIC_LOG_KEY, next);
+    if (typeof console !== 'undefined' && typeof console.info === 'function') {
+      console.info(`[TAIO Diag][${category}] ${detail}`);
+    }
   } catch {}
 }
 

@@ -906,20 +906,10 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
       { updateDailyCardItem, setBlocks, dailyCardItems }
     );
 
-    // PRD v0.3.61 Part I Rule 1: Pin started task as primary clock focus
+    // PRD v0.3.61 Part I Rule 1 & v0.3.63 A-2: Pin focus task and request clock open cleanly (Main computes & pushes state)
     setFocusTaskId(it.id);
 
-    openClockWindowWithSync({
-      taskId: it.id,
-      title: it.text,
-      subtitle: t('now.statusInProgress', 'Đang thực hiện'),
-      mode: 'task',
-      startedAt: Date.now(),
-      endsAt: Date.now() + dur * 60000,
-      remaining: `${dur}p`,
-      lang: language,
-      isCountDown: true,
-    });
+    openClockWindowWithSync();
 
     showToast?.(t('journal:startedTaskToast', { title: it.text, mins: dur, defaultValue: `▶ Bắt đầu "${it.text}" (${dur}p)` }));
     setStartConflictModal(null);

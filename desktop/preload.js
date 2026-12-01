@@ -75,6 +75,11 @@ contextBridge.exposeInMainWorld('taioAPI', {
     ipcRenderer.on('taio-sync-timer', listener);
     return () => ipcRenderer.removeListener('taio-sync-timer', listener);
   },
+  onClockSyncNeeded: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('taio-clock-sync-needed', listener);
+    return () => ipcRenderer.removeListener('taio-clock-sync-needed', listener);
+  },
   openDaySheetWindow: () => ipcRenderer.send('taio-open-day-sheet-window'),
   setAutoMinimizeClock: (val) => ipcRenderer.send('taio-set-auto-minimize-clock', val),
   onDaySheetOpened: (callback) => {

@@ -128,9 +128,18 @@ export function evaluateStartTaskStep(params: {
   }
 
   const effectiveStart = (opts.keepOriginalTime && item.start) ? item.start : startHM;
-  const effectiveEnd = (opts.keepOriginalTime && item.end && opts.fitGap !== true)
-    ? item.end
-    : toTime((toMins(effectiveStart) + dur) % 1440);
+  let effectiveEnd: string;
+  if (opts.keepOriginalTime && opts.fitGap !== true) {
+    // PRD v0.3.63 A-5: Keep original start time, and set end = max(placedEnd, now + remainingDuration)
+    const placedEndMins = item.end ? toMins(item.end) : (toMins(effectiveStart) + dur);
+    const remainingDur = placedEndMins > nowMins
+      ? Math.max(0, placedEndMins - nowMins)
+      : dur;
+    const targetEndMins = Math.max(placedEndMins, nowMins + remainingDur);
+    effectiveEnd = toTime(targetEndMins % 1440);
+  } else {
+    effectiveEnd = toTime((toMins(effectiveStart) + dur) % 1440);
+  }
 
   return {
     outcome: 'start',

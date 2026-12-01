@@ -31,6 +31,7 @@ import { evaluateElapsedTasks, evaluateManualPastTask } from '../src/features/ta
 import { findRecentDuplicateCard, findDuplicateCardGroups, buildMergedDuplicatePatch } from '../src/features/tasks/model/dedupTasks.ts';
 import { computeTemplateSuggestionsForDate, computeGapsWithSuggestions, findCurrentTemplateSuggestion } from '../src/features/tasks/model/templateSuggestions.ts';
 import { isMockCard, detectRemainingMockData } from '../src/features/data-transfer/model/mockCleanup.ts';
+import { applySequencedTimerPacket } from '../src/core/clock/desktopBridge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1225,6 +1226,133 @@ for (const rt of ringTests) {
     passed++;
   } else {
     console.error('[FAIL] PRD v0.3.62 A-11 vectors failed', { okA, okB, okC, okD, okE, okF, sugA, sugB, sugC, sugDEmpty, sugDOccupied, pastTplStatus, matF });
+    failed++;
+  }
+}
+
+// PRD v0.3.63 A-5: Playing past task (08:00-08:30) at 17:50 with keepOriginalTime keeps 08:00 start & extends end to 18:20 -> active running task
+{
+  const todayStr = getDeviceCalendarDate();
+  const now1750 = new Date();
+  now1750.setHours(17, 50, 0, 0);
+  const nowMins1750 = 17 * 60 + 50;
+
+  const pastCard = {
+    id: 'dc-past-play-a5',
+    date: todayStr,
+    text: 'Việc buổi sáng bị trễ',
+    start: '08:00',
+    end: '08:30',
+    status: 'open',
+    carryCount: 0,
+    origin: 'planned',
+  };
+
+  const dec = evaluateStartTaskStep({
+    item: pastCard,
+    options: { keepOriginalTime: true, pastTimeConfirmed: true },
+    activeRunningTask: undefined,
+    scheduleBlocks: [],
+    nowMins: nowMins1750,
+    defaultDurationMins: 30,
+  });
+
+  const startedCard = {
+    ...pastCard,
+    start: dec.outcome === 'start' ? dec.effectiveStart : pastCard.start,
+    end: dec.outcome === 'start' ? dec.effectiveEnd : pastCard.end,
+    status: 'in_progress',
+    extra: { startedAt: now1750.getTime(), estimateMins: dec.outcome === 'start' ? dec.durationMins : 30 },
+  };
+  const built = buildTodaySchedule([], [startedCard], todayStr);
+  const resolved = resolveActiveTask(built, startedCard.id, now1750, [startedCard]);
+
+  const ok =
+    dec.outcome === 'start' &&
+    dec.effectiveStart === '08:00' &&
+    dec.effectiveEnd === '18:20' &&
+    dec.durationMins === 30 &&
+    resolved.activeTask?.id === 'dc-past-play-a5' &&
+    resolved.runningCount === 1;
+
+  if (ok) passed++;
+  else {
+    console.error('[FAIL] PRD v0.3.63 A-5 keepOriginalTime Play failed', { dec, resolved });
+    failed++;
+  }
+}
+
+// PRD v0.3.63 A-6 & A-3: Real-only next task in clockState (templates only in suggestionText) + monotonic seq arbiter
+{
+  const todayStr = getDeviceCalendarDate();
+  const now1557 = new Date();
+  now1557.setHours(15, 57, 0, 0);
+
+  const dinnerTpl = {
+    id: 'tpl-dinner-a6',
+    title: 'Ăn tối, thời gian cá nhân',
+    startTime: '16:11',
+    endTime: '17:11',
+    type: 'personal',
+    status: 'planned',
+    isTemplateBlock: true,
+    blockKind: 'routine',
+  };
+  const currentTpl = {
+    id: 'tpl-afternoon-a6',
+    title: 'Đọc sách chiều',
+    startTime: '15:30',
+    endTime: '16:30',
+    type: 'personal',
+    status: 'planned',
+    isTemplateBlock: true,
+    blockKind: 'routine',
+  };
+  const dayTplSlots = [
+    { start: '16:11', end: '17:11', title: 'Ăn tối, thời gian cá nhân', type: 'personal' },
+  ];
+
+  // Empty real schedule at 15:57 -> must NOT label dinner template as next planned task
+  const stEmpty = clockState([dinnerTpl, currentTpl], dayTplSlots, now1557, 'vi', null, [], [dinnerTpl, currentTpl]);
+  const okEmpty =
+    stEmpty.next === undefined &&
+    !stEmpty.subtitle.includes('Ăn tối') &&
+    !stEmpty.subtitle.includes('nữa tới') &&
+    stEmpty.suggestionText === 'Đọc sách chiều';
+
+  // With a REAL upcoming task at 16:20 -> next must be the REAL task only
+  const realTask = {
+    id: 'dc-real-next-a6',
+    date: todayStr,
+    text: 'Họp đồng bộ',
+    start: '16:20',
+    end: '16:50',
+    status: 'open',
+    carryCount: 0,
+    origin: 'planned',
+  };
+  const builtWithReal = buildTodaySchedule([dinnerTpl, currentTpl], [realTask], todayStr);
+  const stWithReal = clockState(builtWithReal, dayTplSlots, now1557, 'vi', null, [realTask], [dinnerTpl, currentTpl]);
+  const okReal =
+    stWithReal.mode === 'gap' &&
+    stWithReal.next?.id === 'dc-real-next-a6' &&
+    stWithReal.subtitle.includes('nữa tới: Họp đồng bộ') &&
+    !stWithReal.subtitle.includes('Ăn tối');
+
+  // Monotonic seq packet replacement (A-3)
+  const pkt1 = applySequencedTimerPacket({ seq: 0, title: 'Trống', mode: 'gap' }, 5, { seq: 4, taskId: 'old', title: 'Cũ' });
+  const pkt2 = applySequencedTimerPacket({ seq: 5, taskId: 'dc-1', title: 'Việc 1', mode: 'task' }, 5, { seq: 6, taskId: null, title: 'Trống', mode: 'gap' });
+  const okSeq =
+    pkt1.accepted === false &&
+    pkt1.nextSeq === 5 &&
+    pkt2.accepted === true &&
+    pkt2.nextSeq === 6 &&
+    pkt2.nextData.taskId === null &&
+    pkt2.nextData.mode === 'gap';
+
+  if (okEmpty && okReal && okSeq) passed++;
+  else {
+    console.error('[FAIL] PRD v0.3.63 A-6/A-3 vectors failed', { okEmpty, okReal, okSeq, stEmpty, stWithReal, pkt1, pkt2 });
     failed++;
   }
 }

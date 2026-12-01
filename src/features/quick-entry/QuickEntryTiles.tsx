@@ -98,20 +98,9 @@ export const QuickEntryTiles: React.FC = () => {
   };
 
   const handleClockTileClick = () => {
-    // If desktop electron has clock window API, trigger it
+    // If desktop electron has clock window API, trigger it (Main window pushes full state)
     if (typeof window !== 'undefined' && (window as any).taioAPI?.openClockWindow) {
-      const st = clockState(scheduleBlocks, dayTemplate, new Date(), language as 'vi' | 'en', focusTaskId, dailyCardItems, blocks);
-      openClockWindowWithSync({
-        taskId: st.block?.id || null,
-        title: st.title,
-        subtitle: st.subtitle,
-        startedAt: st.startedAt,
-        endsAt: st.endsAt,
-        mode: st.mode,
-        remaining: `${Math.round(st.remainingSeconds / 60)}p`,
-        lang: language,
-        isCountDown: st.isCountDown ?? true,
-      });
+      openClockWindowWithSync();
       return;
     }
     // Otherwise open sticky sheet

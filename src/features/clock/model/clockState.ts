@@ -18,6 +18,8 @@ export interface ClockStateResult {
   isTemplateSuggestion?: boolean;
   suggestedTemplateBlock?: TimeBlock;
   suggestedTemplateItem?: TemplateSuggestionItem;
+  suggestionText?: string | null;
+  suggestionTemplateId?: string | null;
   runningTasks?: TimeBlock[];
   parallelTasks?: TimeBlock[];
   runningCount?: number;
@@ -78,14 +80,16 @@ export function clockState(
     : undefined;
   const suggestedTemplateBlock = suggestedTemplateItem?.templateBlock;
 
-  // 2. Next planned task (prefer real tasks over templates if starting at same time)
+  // 2. Next planned REAL task (PRD v0.3.63 A-6: NEVER include templates, rituals, or template_schedule frames)
   const nextPlannedBlock = (scheduleBlocks || [])
     .filter(b => {
-      if (b.status === 'done' || b.status === 'dropped' || b.status === 'auto_done' || b.status === 'awaiting_confirm') return false;
-      if (b.isTemplateBlock && b.dailyOverrides?.[todayStr]?.replacedBy) return false;
-      return computeBlockStatus(b, nowMins, todayStr) === 'planned';
+      if (b.isTemplateBlock || b.blockKind === 'ritual' || b.taskSource === 'template_schedule') return false;
+      if (b.id === 'b-10' || b.id === 'b-ritual-close' || b.id === 'b-user-dayclose') return false;
+      if (b.date && b.date !== todayStr) return false;
+      if (b.status === 'done' || b.status === 'dropped' || b.status === 'auto_done' || b.status === 'awaiting_confirm' || b.status === 'in_progress') return false;
+      return computeBlockStatus(b, nowMins, todayStr) === 'planned' && timeToMinutes(b.startTime) >= nowMins;
     })
-    .sort((a, b) => a.startTime.localeCompare(b.startTime) || (a.isTemplateBlock ? 1 : -1))[0];
+    .sort((a, b) => a.startTime.localeCompare(b.startTime))[0];
 
   // Case 1: Active Real Task
   if (inProgressBlock) {
@@ -184,11 +188,9 @@ export function clockState(
     return {
       mode: 'gap',
       title: lang === 'en' ? 'Free' : 'Trống',
-      subtitle: suggestedTemplateItem
-        ? (lang === 'en' ? `Suggested: ${suggestedTemplateItem.title}` : `Gợi ý: ${suggestedTemplateItem.title}`)
-        : (lang === 'en'
-          ? `${timeFormatted} until: ${nextPlannedBlock.title}`
-          : `${timeFormatted} nữa tới: ${nextPlannedBlock.title}`),
+      subtitle: lang === 'en'
+        ? `${timeFormatted} until: ${nextPlannedBlock.title}`
+        : `${timeFormatted} nữa tới: ${nextPlannedBlock.title}`,
       startedAt,
       endsAt,
       remainingSeconds,
@@ -196,6 +198,8 @@ export function clockState(
       isTemplateSuggestion: Boolean(suggestedTemplateItem),
       suggestedTemplateBlock,
       suggestedTemplateItem,
+      suggestionText: suggestedTemplateItem?.title || null,
+      suggestionTemplateId: suggestedTemplateItem?.templateBlock?.id || null,
       runningTasks: resolution.runningTasks,
       parallelTasks: resolution.parallelTasks,
       runningCount: resolution.runningCount,
@@ -208,58 +212,11 @@ export function clockState(
     };
   }
 
-  // Case 3: No more scheduled tasks today -> show current time + next day template anchor
-  let nextTemplateSlot: DayTemplateSlot | undefined;
-  if (Array.isArray(dayTemplate) && dayTemplate.length > 0) {
-    nextTemplateSlot = dayTemplate
-      .filter(s => timeToMinutes(s.start) > nowMins)
-      .sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start))[0];
-
-    if (!nextTemplateSlot) {
-      nextTemplateSlot = [...dayTemplate].sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start))[0];
-    }
-  }
-
-  if (nextTemplateSlot) {
-    const slotStartMins = timeToMinutes(nextTemplateSlot.start);
-    const isNextDay = slotStartMins <= nowMins;
-    const endsAt = helperToTimestamp(nextTemplateSlot.start, isNextDay);
-    const remainingSeconds = Math.max(0, Math.floor((endsAt - nowMs) / 1000));
-    const startedAt = findGapStartMs();
-
-    const remH = Math.floor(remainingSeconds / 3600);
-    const remM = Math.floor((remainingSeconds % 3600) / 60);
-    const timeFormatted = lang === 'en'
-      ? (remH > 0 ? (remM > 0 ? `${remH}h${String(remM).padStart(2, '0')}` : `${remH}h`) : `${remM}m`)
-      : (remH > 0 ? (remM > 0 ? `${remH}g${String(remM).padStart(2, '0')}` : `${remH}g`) : `${remM}p`);
-
-    return {
-      mode: 'template_or_current',
-      title: curTimeStr,
-      subtitle: suggestedTemplateItem
-        ? (lang === 'en' ? `Suggested: ${suggestedTemplateItem.title}` : `Gợi ý: ${suggestedTemplateItem.title}`)
-        : (lang === 'en'
-          ? `${timeFormatted} until ${nextTemplateSlot.title}`
-          : `${timeFormatted} nữa tới ${nextTemplateSlot.title}`),
-      startedAt,
-      endsAt,
-      remainingSeconds,
-      isCountDown: true,
-      isTemplateSuggestion: Boolean(suggestedTemplateItem),
-      suggestedTemplateBlock,
-      suggestedTemplateItem,
-      runningTasks: resolution.runningTasks,
-      parallelTasks: resolution.parallelTasks,
-      runningCount: resolution.runningCount,
-    };
-  }
-
+  // Case 3: No more remaining REAL scheduled tasks today (PRD v0.3.63 A-6: never label template slots as "until <next task>")
   return {
     mode: 'template_or_current',
     title: curTimeStr,
-    subtitle: suggestedTemplateItem
-      ? (lang === 'en' ? `Suggested: ${suggestedTemplateItem.title}` : `Gợi ý: ${suggestedTemplateItem.title}`)
-      : (lang === 'en' ? 'No remaining tasks today' : 'Hôm nay không còn việc'),
+    subtitle: lang === 'en' ? 'No remaining tasks today' : 'Hôm nay không còn việc',
     startedAt: findGapStartMs(),
     endsAt: helperToTimestamp('23:59', false),
     remainingSeconds: 0,
@@ -267,6 +224,8 @@ export function clockState(
     isTemplateSuggestion: Boolean(suggestedTemplateItem),
     suggestedTemplateBlock,
     suggestedTemplateItem,
+    suggestionText: suggestedTemplateItem?.title || null,
+    suggestionTemplateId: suggestedTemplateItem?.templateBlock?.id || null,
     runningTasks: resolution.runningTasks,
     parallelTasks: resolution.parallelTasks,
     runningCount: resolution.runningCount,
@@ -274,7 +233,7 @@ export function clockState(
 }
 
 /**
- * Pure helper to list upcoming tasks after `nowMins`, excluding completed/dropped/replaced items.
+ * Pure helper to list upcoming REAL tasks after `nowMins`, excluding templates, rituals, completed/dropped items.
  */
 export function findUpcomingTasks(
   scheduleBlocks: TimeBlock[] = [],
@@ -284,8 +243,10 @@ export function findUpcomingTasks(
   const todayStr = getDeviceCalendarDate();
   return (scheduleBlocks || [])
     .filter(b => {
+      if (b.isTemplateBlock || b.blockKind === 'ritual' || b.taskSource === 'template_schedule') return false;
+      if (b.id === 'b-10' || b.id === 'b-ritual-close' || b.id === 'b-user-dayclose') return false;
+      if (b.date && b.date !== todayStr) return false;
       if (b.status === 'done' || b.status === 'dropped' || b.status === 'auto_done' || b.status === 'awaiting_confirm') return false;
-      if (b.isTemplateBlock && b.dailyOverrides?.[todayStr]?.replacedBy) return false;
       return computeBlockStatus(b, nowMins, todayStr) === 'planned' && timeToMinutes(b.startTime) >= nowMins;
     })
     .sort((a, b) => a.startTime.localeCompare(b.startTime))

@@ -246,6 +246,28 @@ body {
   max-width: 100%;
 }
 
+.suggestion-line {
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-main);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.suggestion-line:hover {
+  color: var(--taio-brand);
+  border-color: var(--taio-brand);
+}
+
 /* Bar Display */
 .timer-display {
   display: flex;

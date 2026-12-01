@@ -32,8 +32,11 @@ const activeWindows = new Map();
 const failedShortcuts = [];
 const boundsSaveTimeouts = new Map();
 
-// Remembered clock/timer state
+// Remembered clock/timer state (PRD v0.3.63 A-3: monotonic seq + full snapshot replacement)
+let currentTimerSeq = 0;
 let currentTimerData = {
+  seq: 0,
+  computedAt: 0,
   title: 'Trống',
   subtitle: 'Chưa có việc đang làm',
   mode: 'gap',
@@ -606,9 +609,17 @@ ipcMain.on('taio-timer-update', (_event, payload) => {
   if (typeof payload === 'string') {
     timerLabel = payload || 'TAIO Time';
   } else if (payload && typeof payload === 'object') {
-    currentTimerData = { ...currentTimerData, ...payload };
+    const incomingSeq = typeof payload.seq === 'number' ? payload.seq : null;
+    if (incomingSeq !== null && incomingSeq < currentTimerSeq) {
+      console.info(`[main] Ignored stale timer packet seq=${incomingSeq} < currentSeq=${currentTimerSeq}`);
+      return;
+    }
+    if (incomingSeq !== null) {
+      currentTimerSeq = incomingSeq;
+    }
+    currentTimerData = { ...payload };
     if (payload.lang) currentLang = payload.lang;
-    if (payload.title) timerLabel = `${payload.title} · ${payload.remaining || ''}`.trim();
+    timerLabel = payload.title ? `${payload.title} · ${payload.remaining || ''}`.trim() : 'TAIO Time';
     syncClockWindowData();
   }
   updateTrayMenu();
@@ -626,14 +637,24 @@ ipcMain.on('taio-lang-update', (_event, lang) => {
   }
 });
 
-ipcMain.on('taio-open-clock', () => openWindow('clock'));
+ipcMain.on('taio-open-clock', () => {
+  openWindow('clock');
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+    try { mainWindow.webContents.send('taio-clock-sync-needed'); } catch {}
+  }
+});
 ipcMain.on('taio-open-day-sheet-window', () => openWindow('day-sheet'));
 ipcMain.on('taio-bring-to-front', () => openWindow('main'));
 ipcMain.on('taio-set-auto-minimize-clock', (_event, enabled) => {
   autoMinimizeOnClock = Boolean(enabled);
 });
 ipcMain.handle('taio-get-timer', () => currentTimerData);
-ipcMain.on('taio-clock-ready', () => syncClockWindowData());
+ipcMain.on('taio-clock-ready', () => {
+  syncClockWindowData();
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+    try { mainWindow.webContents.send('taio-clock-sync-needed'); } catch {}
+  }
+});
 ipcMain.on('taio-clock-error', (_event, errorData) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('taio-clock-error', errorData);

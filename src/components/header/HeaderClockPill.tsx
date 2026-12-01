@@ -47,17 +47,7 @@ export const HeaderClockPill: React.FC = () => {
     if (typeof window !== 'undefined') {
       const bridge = (window as unknown as { taioAPI?: { openClockWindow?: () => void } }).taioAPI;
       if (bridge?.openClockWindow) {
-        openClockWindowWithSync({
-          taskId: st.block?.id || null,
-          title: st.title,
-          subtitle: st.subtitle,
-          mode: st.mode,
-          startedAt: st.startedAt,
-          endsAt: st.endsAt,
-          remaining: displayText,
-          lang: language,
-          isCountDown: st.isCountDown ?? true,
-        });
+        openClockWindowWithSync();
         return;
       }
     }

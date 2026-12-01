@@ -85,44 +85,10 @@ export const LiveClockStrip: React.FC<{ compact?: boolean; showQuote?: boolean }
         : formatSeconds(Math.max(0, Math.floor(((topFreeTimer.endsAt || nowSec) - nowSec) / 1000))))
     : '';
 
-  // Sync with Electron floating window & macOS menu tray across all 3 states + free timer (spec E1.3 & E2.4)
-  useEffect(() => {
-    if (typeof window !== 'undefined' && (window as any).taioAPI?.updateTimer) {
-      (window as any).taioAPI.updateTimer({
-        title: state.title,
-        subtitle: state.subtitle,
-        startedAt: state.startedAt,
-        endsAt: state.endsAt,
-        mode: state.mode,
-        remaining: formatSeconds(state.remainingSeconds),
-        freeTimer: topFreeTimer ? {
-          title: topFreeTimer.title,
-          timeStr: freeTimerRemaining,
-          mode: topFreeTimer.mode,
-        } : null,
-      });
-    }
-  }, [state.title, state.subtitle, state.endsAt, state.mode, topFreeTimer?.id, freeTimerRemaining]);
-
   const handleOpenDetachedClock = async () => {
-    // 1. macOS Desktop: Open separate floating clock window
+    // 1. macOS Desktop: Open separate floating clock window (Main window is sole authority pushing state)
     if (typeof window !== 'undefined' && (window as any).taioAPI?.openClockWindow) {
-      openClockWindowWithSync({
-        taskId: state.block?.id || null,
-        title: state.title,
-        subtitle: state.subtitle,
-        startedAt: state.startedAt,
-        endsAt: state.endsAt,
-        mode: state.mode,
-        remaining: formatSeconds(state.remainingSeconds),
-        lang: language,
-        isCountDown: state.isCountDown ?? true,
-        freeTimer: topFreeTimer ? {
-          title: topFreeTimer.title,
-          timeStr: freeTimerRemaining,
-          mode: topFreeTimer.mode,
-        } : null,
-      });
+      openClockWindowWithSync();
       return;
     }
 
@@ -205,6 +171,7 @@ export const LiveClockStrip: React.FC<{ compact?: boolean; showQuote?: boolean }
         <span className="text-slate-400">·</span>
         <span className="font-medium text-slate-700 truncate">
           {state.subtitle}
+          {state.suggestedTemplateItem ? ` · ${isVi ? 'Gợi ý:' : 'Suggested:'} ${state.suggestedTemplateItem.title}` : ''}
         </span>
       </div>
     );
@@ -217,6 +184,7 @@ export const LiveClockStrip: React.FC<{ compact?: boolean; showQuote?: boolean }
         <span className="text-slate-400">·</span>
         <span className="text-slate-500 font-medium truncate">
           {state.subtitle}
+          {state.suggestedTemplateItem ? ` · ${isVi ? 'Gợi ý:' : 'Suggested:'} ${state.suggestedTemplateItem.title}` : ''}
         </span>
       </div>
     );

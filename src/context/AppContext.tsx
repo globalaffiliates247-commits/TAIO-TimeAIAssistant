@@ -12,7 +12,8 @@ import {
 import {
   broadcastWindowBus,
   subscribeWindowBus,
-  getActiveEditingId
+  getActiveEditingId,
+  type WindowBusMessage,
 } from '../core/storage/windowBus';
 import { syncPreferencesToNative } from '../features/settings/service/nativePreferenceSync.ts';
 import {
@@ -95,6 +96,10 @@ import {
   timeToMinutes,
   minutesToTime,
   openClockWindowWithSync,
+  isMainAppWindow,
+  getCurrentWindowRole,
+  sendDesktopTimerSnapshot,
+  type DesktopTimerPayload,
 } from '../core/clock';
 import {
   ClosedDayRecord,
@@ -608,12 +613,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-palette', norm);
     }
-    if (typeof window !== 'undefined' && (window as any).taioAPI?.updateTimer) {
-      try {
-        const isDark = document.documentElement.classList.contains('dark');
-        (window as any).taioAPI.updateTimer({ palette: norm, theme: isDark ? 'dark' : 'light' });
-      } catch {}
-    }
   };
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
 
@@ -706,7 +705,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return null;
     }
   });
+  const focusTaskIdRef = useRef<string | null>(focusTaskId);
   const setFocusTaskId = useCallback((id: string | null) => {
+    focusTaskIdRef.current = id;
     setFocusTaskIdState(id);
     if (typeof window !== 'undefined') {
       try {
@@ -715,7 +716,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch {}
     }
     saveDurableState('focusTaskId', id, Date.now());
-    broadcastWindowBus('focusTaskId', { focusTaskId: id });
   }, []);
 
   // PRD v0.3.61 Part H2: User-configurable default task duration
@@ -1169,6 +1169,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isNativePlatform, setIsNativePlatform] = useState<boolean>(() => detectRuntimeCapabilities().isNative);
   const [nativePlatformName, setNativePlatformName] = useState<'ios' | 'android' | 'web'>(() => detectRuntimeCapabilities().platform);
   const isHydratedRef = useRef<boolean>(false);
+  const [isHydrated, setIsHydrated] = useState<boolean>(false);
+  const [systemDarkTick, setSystemDarkTick] = useState<number>(0);
+  const pendingWindowBusQueueRef = useRef<WindowBusMessage[]>([]);
+  const lastRemoteAppliedTaskFocusSigRef = useRef<string | null>(null);
+  const skipNextBroadcastRef = useRef<Record<string, boolean>>({});
+  const processWindowBusMessageRef = useRef<((msg: WindowBusMessage) => Promise<void>) | null>(null);
+  const timerSeqRef = useRef<number>(0);
+  const lastClockPayloadSigRef = useRef<string>('');
+  const pushClockStateNowRef = useRef<((force?: boolean) => void) | null>(null);
 
   useEffect(() => {
     const caps = detectRuntimeCapabilities();
@@ -1781,8 +1790,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ) {
       setFocusTaskIdState(curFocus => {
         if (curFocus === id) {
+          focusTaskIdRef.current = null;
           saveDurableState('focusTaskId', null, nowTs);
-          broadcastWindowBus('focusTaskId', { focusTaskId: null });
           if (typeof window !== 'undefined') {
             try { window.localStorage.removeItem('taio_focus_task_id'); } catch {}
           }
@@ -2881,24 +2890,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const dismissedBlockId = activeAlarmState.blockId;
     setActiveAlarmState({ isActive: false });
 
-    // Part A5: When user dismisses prioritized alarm, switch mini clock to this block (from resolveActiveTask / clockState)
+    // Part A5: When user dismisses prioritized alarm, switch mini clock to this block (Main window pushes full clockState)
     if (dismissedBlockId && typeof window !== 'undefined') {
       const targetBlock = scheduleBlocks.find(b => b.id === dismissedBlockId);
       if (targetBlock) {
         if (!targetBlock.isTemplateBlock && targetBlock.blockKind !== 'ritual') {
           setFocusTaskId(targetBlock.id);
         }
-        const st = clockState(scheduleBlocks, dayTemplate, new Date(), language, targetBlock.id, dailyCardItems);
-        openClockWindowWithSync({
-          taskId: st.block?.id || targetBlock.id,
-          title: st.title,
-          subtitle: st.subtitle,
-          mode: st.mode,
-          startedAt: st.startedAt,
-          endsAt: st.endsAt,
-          lang: language,
-          isCountDown: st.isCountDown,
-        });
+        openClockWindowWithSync();
       } else {
         openClockWindowWithSync();
       }
@@ -2977,7 +2976,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // PRD v0.3.61 Part H1 & H7 & H9: Auto-elapsed recording + Non-blocking overtime banner
   useEffect(() => {
-    if (!isHydratedRef.current) return;
+    if (!isHydrated) return;
     const runElapsedAndOvertimeCheck = () => {
       const nowMs = Date.now();
       const todayStr = getDeviceCalendarDate();
@@ -3022,7 +3021,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('focus', onFocusOrVis);
       document.removeEventListener('visibilitychange', onFocusOrVis);
     };
-  }, [defaultTaskDurationMins, focusTaskId, setFocusTaskId]);
+  }, [defaultTaskDurationMins, focusTaskId, setFocusTaskId, isHydrated]);
 
   // Timer countdown ticker (PRD v0.3.61 Part H7 & H9 & E3: non-blocking compact banner, max 2 prompts, no fake day-close on other rituals)
   useEffect(() => {
@@ -3989,6 +3988,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setListItems([]);
       }
       if (savedFocusTaskId?.value !== undefined) {
+        focusTaskIdRef.current = savedFocusTaskId.value;
         setFocusTaskIdState(savedFocusTaskId.value);
         setStorageItemSync('taio_focus_task_id', savedFocusTaskId.value);
       }
@@ -4057,6 +4057,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       isHydratedRef.current = true;
+      setIsHydrated(true);
+
+      // PRD v0.3.63 A-1: Drain any window sync messages that arrived before hydration finished
+      if (!cancelled && pendingWindowBusQueueRef.current.length > 0) {
+        const queued = [...pendingWindowBusQueueRef.current];
+        pendingWindowBusQueueRef.current = [];
+        for (const qMsg of queued) {
+          await processWindowBusMessageRef.current?.(qMsg);
+        }
+      }
     }
 
     hydrateDurableData();
@@ -4082,108 +4092,208 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [scheduleBlocks, dailyCardItems]);
 
   // E5: Persist every state change immediately to durable storage (SQLite + IndexedDB)
-  // PRD v0.3.50 Part A: Broadcast change to other windows
+  // PRD v0.3.50 Part A & v0.3.63 A-4: Atomic broadcast for dailyCardItems + focusTaskId (no echo loop)
   useEffect(() => {
     if (!isHydratedRef.current) return;
+    if (skipNextBroadcastRef.current.blocks) {
+      skipNextBroadcastRef.current.blocks = false;
+      return;
+    }
     saveDurableState('blocks', blocks, Date.now());
     broadcastWindowBus('blocks');
   }, [blocks]);
 
   useEffect(() => {
     if (!isHydratedRef.current) return;
-    saveDurableState('dailyCardItems', dailyCardItems, Date.now());
-    broadcastWindowBus('dailyCardItems');
-  }, [dailyCardItems]);
+    const sig = JSON.stringify({ dailyCardItems, focusTaskId });
+    if (lastRemoteAppliedTaskFocusSigRef.current === sig) {
+      return;
+    }
+    const nowTs = Date.now();
+    saveDurableState('dailyCardItems', dailyCardItems, nowTs);
+    saveDurableState('focusTaskId', focusTaskId, nowTs);
+    broadcastWindowBus('taskFocusSync', {
+      focusTaskId,
+      syncClock: true,
+      sourceWindow: getCurrentWindowRole(),
+    });
+  }, [dailyCardItems, focusTaskId]);
 
   useEffect(() => {
     if (!isHydratedRef.current) return;
+    if (skipNextBroadcastRef.current.inbox) {
+      skipNextBroadcastRef.current.inbox = false;
+      return;
+    }
     saveDurableState('inbox', inbox, Date.now());
     broadcastWindowBus('inbox');
   }, [inbox]);
 
   useEffect(() => {
     if (!isHydratedRef.current) return;
+    if (skipNextBroadcastRef.current.goals) {
+      skipNextBroadcastRef.current.goals = false;
+      return;
+    }
     saveDurableState('goals', goals, Date.now());
     broadcastWindowBus('goals');
   }, [goals]);
 
   useEffect(() => {
     if (!isHydratedRef.current) return;
+    if (skipNextBroadcastRef.current.lists) {
+      skipNextBroadcastRef.current.lists = false;
+      return;
+    }
     saveDurableState('lists', lists, Date.now());
     broadcastWindowBus('lists');
   }, [lists]);
 
   useEffect(() => {
     if (!isHydratedRef.current) return;
+    if (skipNextBroadcastRef.current.listItems) {
+      skipNextBroadcastRef.current.listItems = false;
+      return;
+    }
     saveDurableState('listItems', listItems, Date.now());
     broadcastWindowBus('listItems');
   }, [listItems]);
 
-  // PRD v0.3.50 Part A & v0.3.57 Part J: Cross-window data synchronization listener with tombstone propagation
-  useEffect(() => {
-    if (!isHydratedRef.current) return;
-    const unsubscribe = subscribeWindowBus(async (msg) => {
-      try {
-        const deletedIds = loadTombstones().map(t => t.id);
-        if (msg.dataset === 'dailyCardItems') {
-          const saved = await loadDurableState<DailyCardItem[]>('dailyCardItems');
-          if (saved?.value && Array.isArray(saved.value)) {
-            const activeId = getActiveEditingId('dailyCardItems');
-            setDailyCardItems(prev => {
-              let local = prev;
-              if (activeId) {
-                local = local.map(item =>
-                  item.id === activeId ? { ...item, updatedAt: Math.max(Number(item.updatedAt) || 0, Date.now()) } : item
-                );
-              }
-              return mergeCollectionsByUpdatedAt(
-                local.filter(c => !isMockCard(c)),
-                saved.value.filter(c => !isMockCard(c)),
-                deletedIds
-              );
-            });
-          }
-        } else if (msg.dataset === 'blocks') {
-          const saved = await loadDurableState<TimeBlock[]>('blocks');
-          if (saved?.value && Array.isArray(saved.value)) {
-            const activeId = getActiveEditingId('blocks');
-            setBlocks(prev => {
-              let local = prev;
-              if (activeId) {
-                local = local.map(b =>
-                  b.id === activeId ? { ...b, updatedAt: Math.max(Number(b.updatedAt) || 0, Date.now()) } : b
-                );
-              }
-              return mergeCollectionsByUpdatedAt(local, saved.value, deletedIds);
-            });
-          }
-        } else if (msg.dataset === 'goals') {
-          const saved = await loadDurableState<Goal[]>('goals');
-          if (saved?.value && Array.isArray(saved.value)) {
-            const activeId = getActiveEditingId('goals');
-            setGoals(prev => {
-              let local = prev;
-              if (activeId) {
-                local = local.map(g =>
-                  g.id === activeId ? { ...g, updatedAt: Math.max(Number(g.updatedAt) || 0, Date.now()) } : g
-                );
-              }
-              return mergeCollectionsByUpdatedAt(local, saved.value, deletedIds);
-            });
-          }
-        } else if (msg.dataset === 'closedDays') {
-          const saved = await loadDurableState<ClosedDaysMap>('closedDays');
-          if (saved?.value) {
-            setClosedDays(prev => ({ ...prev, ...saved.value }));
-          }
-        } else if (msg.dataset === 'focusTaskId') {
-          const saved = await loadDurableState<string | null>('focusTaskId');
-          if (saved?.value !== undefined) {
-            setFocusTaskIdState(saved.value);
-            setStorageItemSync('taio_focus_task_id', saved.value);
-          }
+  // PRD v0.3.50 Part A, v0.3.57 Part J & v0.3.63 A-1/A-4/A-7:
+  // Always keep latest cross-window sync processor in ref and subscribe unconditionally on mount.
+  processWindowBusMessageRef.current = async (msg: WindowBusMessage) => {
+    try {
+      const winRole = getCurrentWindowRole();
+      logDiagnosticEvent(
+        'window_sync_rx',
+        `win=${winRole} dataset=${msg.dataset} from=${(msg.senderId || '').slice(0, 8)}`
+      );
+
+      if (msg.dataset === 'clockSyncRequest') {
+        if (isMainAppWindow()) {
+          pushClockStateNowRef.current?.(true);
         }
-      } catch {}
+        return;
+      }
+
+      const deletedIds = loadTombstones().map(t => t.id);
+
+      if (msg.dataset === 'taskFocusSync' || msg.dataset === 'dailyCardItems' || msg.dataset === 'focusTaskId') {
+        const [savedCards, savedFocus] = await Promise.all([
+          loadDurableState<DailyCardItem[]>('dailyCardItems'),
+          loadDurableState<string | null>('focusTaskId'),
+        ]);
+
+        let nextCards = dailyCardItemsRef.current;
+        let cardsChanged = false;
+        if (savedCards?.value && Array.isArray(savedCards.value)) {
+          const activeId = getActiveEditingId('dailyCardItems');
+          let local = dailyCardItemsRef.current;
+          if (activeId) {
+            local = local.map(item =>
+              item.id === activeId ? { ...item, updatedAt: Math.max(Number(item.updatedAt) || 0, Date.now()) } : item
+            );
+          }
+          nextCards = mergeCollectionsByUpdatedAt(
+            local.filter(c => !isMockCard(c)),
+            savedCards.value.filter(c => !isMockCard(c)),
+            deletedIds
+          );
+          cardsChanged = JSON.stringify(nextCards) !== JSON.stringify(dailyCardItemsRef.current);
+        }
+
+        const payloadHasFocus = msg.payload && Object.prototype.hasOwnProperty.call(msg.payload, 'focusTaskId');
+        const resolvedFocus = payloadHasFocus
+          ? (msg.payload.focusTaskId as string | null)
+          : (savedFocus?.value !== undefined ? savedFocus.value : focusTaskIdRef.current);
+        const focusChanged = resolvedFocus !== focusTaskIdRef.current;
+
+        if (cardsChanged || focusChanged) {
+          lastRemoteAppliedTaskFocusSigRef.current = JSON.stringify({
+            dailyCardItems: nextCards,
+            focusTaskId: resolvedFocus,
+          });
+        }
+        if (cardsChanged) {
+          dailyCardItemsRef.current = nextCards;
+          setDailyCardItems(nextCards);
+        }
+        if (focusChanged) {
+          focusTaskIdRef.current = resolvedFocus;
+          setFocusTaskIdState(resolvedFocus);
+          setStorageItemSync('taio_focus_task_id', resolvedFocus);
+        }
+        if (isMainAppWindow() && msg.payload?.syncClock && !cardsChanged && !focusChanged) {
+          pushClockStateNowRef.current?.(true);
+        }
+      } else if (msg.dataset === 'blocks') {
+        const saved = await loadDurableState<TimeBlock[]>('blocks');
+        if (saved?.value && Array.isArray(saved.value)) {
+          const activeId = getActiveEditingId('blocks');
+          skipNextBroadcastRef.current.blocks = true;
+          setBlocks(prev => {
+            let local = prev;
+            if (activeId) {
+              local = local.map(b =>
+                b.id === activeId ? { ...b, updatedAt: Math.max(Number(b.updatedAt) || 0, Date.now()) } : b
+              );
+            }
+            return mergeCollectionsByUpdatedAt(local, saved.value, deletedIds);
+          });
+        }
+      } else if (msg.dataset === 'goals') {
+        const saved = await loadDurableState<Goal[]>('goals');
+        if (saved?.value && Array.isArray(saved.value)) {
+          const activeId = getActiveEditingId('goals');
+          skipNextBroadcastRef.current.goals = true;
+          setGoals(prev => {
+            let local = prev;
+            if (activeId) {
+              local = local.map(g =>
+                g.id === activeId ? { ...g, updatedAt: Math.max(Number(g.updatedAt) || 0, Date.now()) } : g
+              );
+            }
+            return mergeCollectionsByUpdatedAt(local, saved.value, deletedIds);
+          });
+        }
+      } else if (msg.dataset === 'inbox') {
+        const saved = await loadDurableState<InboxItem[]>('inbox');
+        if (saved?.value && Array.isArray(saved.value)) {
+          skipNextBroadcastRef.current.inbox = true;
+          setInbox(prev => mergeCollectionsByUpdatedAt(prev, saved.value, deletedIds));
+        }
+      } else if (msg.dataset === 'lists') {
+        const saved = await loadDurableState<AppList[]>('lists');
+        if (saved?.value && Array.isArray(saved.value)) {
+          skipNextBroadcastRef.current.lists = true;
+          setLists(prev => mergeCollectionsByUpdatedAt(prev, saved.value, deletedIds));
+        }
+      } else if (msg.dataset === 'listItems') {
+        const saved = await loadDurableState<ListItem[]>('listItems');
+        if (saved?.value && Array.isArray(saved.value)) {
+          skipNextBroadcastRef.current.listItems = true;
+          setListItems(prev => mergeCollectionsByUpdatedAt(prev, saved.value, deletedIds));
+        }
+      } else if (msg.dataset === 'closedDays') {
+        const saved = await loadDurableState<ClosedDaysMap>('closedDays');
+        if (saved?.value) {
+          setClosedDays(prev => ({ ...prev, ...saved.value }));
+        }
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    const unsubscribe = subscribeWindowBus((msg) => {
+      if (!isHydratedRef.current) {
+        pendingWindowBusQueueRef.current.push(msg);
+        logDiagnosticEvent(
+          'window_sync_queued',
+          `win=${getCurrentWindowRole()} dataset=${msg.dataset} qLen=${pendingWindowBusQueueRef.current.length}`
+        );
+        return;
+      }
+      void processWindowBusMessageRef.current?.(msg);
     });
     return unsubscribe;
   }, []);
@@ -4239,13 +4349,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const isDark = themeMode === 'dark' || (themeMode === 'system' && !isDaytime && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.classList.toggle('dark', isDark);
 
-    if (typeof window !== 'undefined' && (window as any).taioAPI?.updateTimer) {
-      try {
-        const norm = normalizePalette(palette);
-        (window as any).taioAPI.updateTimer({ palette: norm, theme: isDark ? 'dark' : 'light' });
-      } catch {}
-    }
-
     if (themeMode === 'system') {
       const mq = window.matchMedia('(prefers-color-scheme: dark)');
       const listener = (e: MediaQueryListEvent) => {
@@ -4253,12 +4356,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const isDay = hour >= 6 && hour < 18;
         const dark = !isDay && e.matches;
         document.documentElement.classList.toggle('dark', dark);
-        if (typeof window !== 'undefined' && (window as any).taioAPI?.updateTimer) {
-          try {
-            const norm = normalizePalette(palette);
-            (window as any).taioAPI.updateTimer({ palette: norm, theme: dark ? 'dark' : 'light' });
-          } catch {}
-        }
+        setSystemDarkTick(t => (t + 1) % 10000);
       };
       mq.addEventListener('change', listener);
       return () => mq.removeEventListener('change', listener);
@@ -4267,7 +4365,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // PRD v0.3.50 Part B2: Sync preferences to iOS UserDefaults & App Group
   useEffect(() => {
-    if (!isHydratedRef.current) return;
+    if (!isHydrated) return;
     syncPreferencesToNative({
       languagePreference: language,
       palette,
@@ -4286,7 +4384,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     document.addEventListener('visibilitychange', handleResume);
     return () => document.removeEventListener('visibilitychange', handleResume);
-  }, [language, palette, themeMode]);
+  }, [language, palette, themeMode, isHydrated]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -4668,6 +4766,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   activeResolutionRef.current = activeResolution;
   const scheduleBlocksRef = useRef(scheduleBlocks);
   scheduleBlocksRef.current = scheduleBlocks;
+  const blocksRef = useRef(blocks);
+  blocksRef.current = blocks;
 
   // PRD FIX v0.3.28 A2 #7 & C2 & v0.3.43: Electron Mac Quick Note & Timer listener
   useEffect(() => {
@@ -4750,18 +4850,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
           addDailyCardItem(newItem);
           setFocusTaskId(newItem.id);
-          bridge.updateTimer?.({
-            taskId: newItem.id,
-            title: newItem.text,
-            subtitle: language === 'vi' ? 'Đang thực hiện' : 'In progress',
-            mode: 'task',
-            startedAt: Date.now(),
-            endsAt: Date.now() + mins * 60000,
-            remaining: `${mins}p`,
-            lang: language,
-            isCountDown: true,
-          });
           showToast?.(language === 'vi' ? `▶ Bắt đầu việc nhanh (${mins}p)` : `▶ Started quick task (${mins}m)`);
+        } else if (action.type === 'add-suggested-template' && (action as any).templateId) {
+          const tplId = (action as any).templateId as string;
+          const tb = blocksRef.current.find(b => b.id === tplId);
+          if (tb) {
+            const st = clockState(
+              scheduleBlocksRef.current,
+              dayTemplate,
+              new Date(),
+              language as 'vi' | 'en',
+              focusTaskIdRef.current,
+              dailyCardItemsRef.current,
+              blocksRef.current
+            );
+            const sug = st.suggestedTemplateItem;
+            const freeStart = sug?.freeStart || getDeviceTimeString();
+            const dur = sug?.suggestedDurationMins || tb.estimatedMinutes || defaultTaskDurationMins;
+            const added = materializeTemplateBlock({
+              templateItem: {
+                id: tb.id,
+                text: tb.title,
+                date: todayStr,
+                start: freeStart,
+                end: minutesToTime((timeToMinutes(freeStart) + dur) % 1440),
+                status: 'open',
+                carryCount: 0,
+                origin: 'planned',
+                isTemplateBlock: true,
+              },
+              date: todayStr,
+              overrideStart: freeStart,
+              overrideDurationMins: dur,
+              overrideStatus: 'open',
+              silentUndo: false,
+            });
+            showToast?.(language === 'vi' ? `Đã thêm "${added.text}" (${added.start}–${added.end})` : `Added "${added.text}" (${added.start}–${added.end})`);
+          }
         } else if (action.type === 'open-journal') {
           setCurrentTab('plan');
         } else if (action.type === 'free-timer-stop') {
@@ -4815,13 +4940,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [addDailyCardItem, goals, language, markTaskDone, shiftTaskTime, setCurrentTab]);
 
-  // PRD FIX v0.3.28 C2 & v0.3.33 Part I: Sync active timer state with Electron Desktop Clock & Tray
+  // PRD FIX v0.3.28 C2, v0.3.33 Part I & v0.3.63 A-2/A-3/A-4/A-7:
+  // Single authoritative clock snapshot broadcaster (Main window ONLY) with monotonic seq & full payload replacement.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const bridge = (window as unknown as { taioAPI?: { updateTimer?: (payload: any) => void } }).taioAPI;
+    if (!isMainAppWindow()) return;
+    const bridge = (window as unknown as {
+      taioAPI?: {
+        updateTimer?: (payload: any) => void;
+        onClockSyncNeeded?: (cb: () => void) => (() => void) | void;
+      };
+    }).taioAPI;
     if (!bridge?.updateTimer) return;
 
-    const syncTimer = () => {
+    const pushClockState = (force: boolean = false) => {
       const now = new Date();
       const st = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en', focusTaskId, dailyCardItems, blocks);
       const targetGoal = st.block ? goals.find(g => g.id === st.block?.goalId) : undefined;
@@ -4829,6 +4961,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const spentTotalMins = (targetGoal?.actualMinutesTotal || 0);
       const goalHours = Math.floor(spentTotalMins / 60);
       const goalMins = spentTotalMins % 60;
+      const normPalette = normalizePalette(palette);
+      const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
 
       // PRD v0.3.48 Part C4: Include all active free timers (up to 3)
       const runningFreeTimers = (freeTimers || [])
@@ -4847,7 +4981,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         });
 
-      bridge.updateTimer?.({
+      const baseSnapshot: DesktopTimerPayload = {
         taskId: st.block?.id || null,
         title: st.title,
         subtitle: st.subtitle,
@@ -4856,20 +4990,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         endsAt: st.endsAt,
         remaining: `${Math.round(st.remainingSeconds / 60)}p`,
         lang: language,
-        goalTitle: targetGoal?.name,
-        goalSize: targetGoal?.size,
+        palette: normPalette,
+        theme: isDark ? 'dark' : 'light',
+        goalTitle: targetGoal?.name || '',
+        goalSize: targetGoal?.size || '',
         goalTargetHours: targetHours,
         goalHours,
         goalMins,
         isCountDown: st.isCountDown,
         freeTimers: runningFreeTimers,
-      });
+        freeTimer: null,
+        suggestionText: st.suggestionText || null,
+        suggestionTemplateId: st.suggestionTemplateId || null,
+      };
+
+      const sig = JSON.stringify(baseSnapshot);
+      if (!force && lastClockPayloadSigRef.current === sig) {
+        return;
+      }
+
+      timerSeqRef.current += 1;
+      const seq = timerSeqRef.current;
+      const fullPayload: DesktopTimerPayload = {
+        ...baseSnapshot,
+        seq,
+        computedAt: now.getTime(),
+        sourceWindow: getCurrentWindowRole(),
+      };
+
+      if (sendDesktopTimerSnapshot(fullPayload)) {
+        lastClockPayloadSigRef.current = sig;
+        logDiagnosticEvent(
+          'clock_push',
+          `win=${fullPayload.sourceWindow} seq=${seq} taskId=${fullPayload.taskId ?? 'null'} mode=${fullPayload.mode}`
+        );
+      }
     };
 
-    syncTimer();
-    const ticker = setInterval(syncTimer, 2000);
-    return () => clearInterval(ticker);
-  }, [scheduleBlocks, blocks, dayTemplate, language, goals, freeTimers, focusTaskId, dailyCardItems]);
+    pushClockStateNowRef.current = pushClockState;
+    pushClockState(false);
+
+    const ticker = setInterval(() => pushClockState(false), 2000);
+    const unsubSyncNeeded = typeof bridge.onClockSyncNeeded === 'function'
+      ? bridge.onClockSyncNeeded(() => pushClockState(true))
+      : undefined;
+
+    return () => {
+      clearInterval(ticker);
+      if (typeof unsubSyncNeeded === 'function') unsubSyncNeeded();
+      if (pushClockStateNowRef.current === pushClockState) {
+        pushClockStateNowRef.current = null;
+      }
+    };
+  }, [scheduleBlocks, blocks, dayTemplate, language, goals, freeTimers, focusTaskId, dailyCardItems, palette, themeMode, systemDarkTick, isHydrated]);
 
   return (
     <AppContext.Provider value={{
