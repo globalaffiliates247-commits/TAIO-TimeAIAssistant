@@ -6,6 +6,8 @@ import { useApp } from '@/context/AppContext';
 import { TimeBlock } from '@/types';
 import { saveDurableState } from '@/core/storage/durableStorage';
 import { recordTombstone } from '@/features/data-transfer';
+import { getDeviceCalendarDate } from '@/core/clock';
+import { useT } from '@/i18n/useT';
 import { 
   X, 
   Calendar, 
@@ -25,7 +27,11 @@ export interface TemplateScheduleModalProps {
 }
 
 export const TemplateScheduleModal: React.FC<TemplateScheduleModalProps> = ({ isOpen, onClose }) => {
-  const { blocks, setBlocks, language, palette, dayCloseConfig, setDayCloseConfig } = useApp();
+  const { blocks, setBlocks, language, palette, dayCloseConfig, setDayCloseConfig, dayCloseOverrides, setDayCloseOverrides } = useApp();
+  const { t } = useT('settings');
+  const todayKey = getDeviceCalendarDate();
+  const todayDayCloseOverride = dayCloseOverrides?.[todayKey]?.time;
+  const hasCustomDayCloseToday = Boolean(todayDayCloseOverride && todayDayCloseOverride !== dayCloseConfig.time);
   const isCool = palette === 'cool' || palette === 'bright-blue' || palette === 'calm-blue';
 
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -168,6 +174,31 @@ export const TemplateScheduleModal: React.FC<TemplateScheduleModalProps> = ({ is
                   className="px-2.5 py-1 rounded-lg border border-amber-300 bg-white font-mono text-xs text-slate-800 font-bold focus:outline-none"
                 />
               </div>
+
+              {hasCustomDayCloseToday && (
+                <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/80 border border-amber-200 text-[11px] text-amber-950">
+                  <span>
+                    {t('dayCloseOverrideInfo', {
+                      todayTime: todayDayCloseOverride,
+                      defaultTime: dayCloseConfig.time,
+                      defaultValue: `Hôm nay: ${todayDayCloseOverride} · Mặc định: ${dayCloseConfig.time}`,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDayCloseOverrides(prev => {
+                        const next = { ...prev };
+                        delete next[todayKey];
+                        return next;
+                      });
+                    }}
+                    className="font-bold underline text-amber-800 hover:text-amber-950 cursor-pointer"
+                  >
+                    {t('dayCloseResetDefaultBtn', 'Về mặc định')}
+                  </button>
+                </div>
+              )}
 
               <div>
                 <span className="text-amber-900 font-medium text-[11px] block mb-1.5">

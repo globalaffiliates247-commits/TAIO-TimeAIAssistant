@@ -47,6 +47,7 @@ export interface NowCurrentCardProps {
 export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' }) => {
   const { 
     scheduleBlocks, 
+    blocks,
     dayTemplate, 
     goals, 
     setGoals, 
@@ -95,7 +96,7 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
   const now = new Date(nowSec);
   const todayStr = getDeviceCalendarDate(now);
   const nowMins = getDeviceTimeMinutes(now);
-  const state = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en', focusTaskId, dailyCardItems);
+  const state = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en', focusTaskId, dailyCardItems, blocks);
 
   // Active block
   const activeTask: TimeBlock | undefined = state.block;
@@ -783,50 +784,51 @@ export const NowCurrentCard: React.FC<NowCurrentCardProps> = ({ size = 'card' })
                   </div>
                 )}
 
-                {/* PRD v0.3.61 Part J1 / I Rule 4: Untouched template frame surfaced gently as routine suggestion */}
-                {state.suggestedTemplateBlock && (
+                {/* PRD v0.3.62 Part A8: Untouched template frame surfaced gently under idle card with Add CTA */}
+                {state.suggestedTemplateItem?.templateBlock && (
                   <div className="mt-1 p-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 flex items-center justify-between gap-2 text-xs">
                     <div className="min-w-0">
                       <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">
                         {t('now.routineSuggestionLabel', 'Khung cố định gợi ý')}
                       </span>
                       <span className="font-semibold text-slate-700 truncate block">
-                        {state.suggestedTemplateBlock.title} ({state.suggestedTemplateBlock.startTime}–{state.suggestedTemplateBlock.endTime})
+                        {state.suggestedTemplateItem.title} ({state.suggestedTemplateItem.freeStart}–{state.suggestedTemplateItem.freeEnd})
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => {
-                        const tb = state.suggestedTemplateBlock!;
+                        const sug = state.suggestedTemplateItem!;
+                        const tb = sug.templateBlock!;
                         const card = materializeTemplateBlock({
                           templateItem: {
                             id: tb.id,
                             text: tb.title,
                             date: todayStr,
-                            start: tb.startTime,
-                            end: tb.endTime,
+                            start: sug.freeStart,
+                            end: minutesToTime((timeToMinutes(sug.freeStart) + sug.suggestedDurationMins) % 1440),
                             status: 'open',
                             carryCount: 0,
                             origin: 'planned',
                             isTemplateBlock: true,
                           },
                           date: todayStr,
-                          overrideStatus: 'in_progress',
-                          silentUndo: true,
+                          overrideStart: sug.freeStart,
+                          overrideDurationMins: sug.suggestedDurationMins,
+                          overrideStatus: 'open',
+                          silentUndo: false,
                         });
-                        const dur = (card.extra as Record<string, unknown> | undefined)?.estimateMins as number | undefined || defaultTaskDurationMins || 30;
-                        updateDailyCardItem(card.id, {
-                          start: minutesToTime(nowMins),
-                          end: minutesToTime((nowMins + dur) % 1440),
-                          extra: { ...((card.extra as Record<string, unknown>) || {}), startedAt: Date.now() },
-                        });
-                        setFocusTaskId(card.id);
-                        showToast?.(t('now.startedTask', { title: card.text, defaultValue: `▶ Đang làm "${card.text}"` }));
+                        showToast?.(t('journal:template.materializedToast', {
+                          title: card.text,
+                          start: card.start,
+                          end: card.end,
+                          defaultValue: `Đã thêm "${card.text}" (${card.start}–${card.end})`,
+                        }));
                       }}
                       className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold text-[11px] shrink-0 cursor-pointer flex items-center gap-1"
                     >
-                      <Play className="w-3 h-3" />
-                      <span>{t('now.startRoutineBtn', 'Bắt đầu')}</span>
+                      <Plus className="w-3 h-3" />
+                      <span>{t('journal:template.addSuggestionBtn', 'Thêm')}</span>
                     </button>
                   </div>
                 )}

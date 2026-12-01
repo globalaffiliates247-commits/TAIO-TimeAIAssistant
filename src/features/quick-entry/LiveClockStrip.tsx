@@ -42,7 +42,7 @@ export const LiveClockStrip: React.FC<{ compact?: boolean; showQuote?: boolean }
   compact = false,
   showQuote = false,
 }) => {
-  const { scheduleBlocks, dayTemplate, goals, language, palette, isNativePlatform, showToast, freeTimers, focusTaskId, dailyCardItems } = useApp();
+  const { scheduleBlocks, blocks, dayTemplate, goals, language, palette, isNativePlatform, showToast, freeTimers, focusTaskId, dailyCardItems } = useApp();
   const [nowSec, setNowSec] = useState(() => Date.now());
 
   const isCool = palette === 'cool' || palette === 'bright-blue' || palette === 'calm-blue';
@@ -58,7 +58,7 @@ export const LiveClockStrip: React.FC<{ compact?: boolean; showQuote?: boolean }
   }, []);
 
   const nowDate = new Date(nowSec);
-  const state = clockState(scheduleBlocks, dayTemplate, nowDate, language, focusTaskId, dailyCardItems);
+  const state = clockState(scheduleBlocks, dayTemplate, nowDate, language, focusTaskId, dailyCardItems, blocks);
 
   // Format remaining time string (PRD v0.3.36 Part C)
   const formatSeconds = (sec: number) => {

@@ -65,6 +65,7 @@ import {
   evaluateElapsedTasks,
   findRecentDuplicateCard,
   buildMergedDuplicatePatch,
+  computeTemplateSuggestionsForDate,
 } from '../features/tasks';
 import {
   getDefaultTaskDurationMins,
@@ -2557,11 +2558,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const nativeAlarmModeRef = useRef<NativeAlarmMode>('none');
   const soundMissingWarnedRef = useRef(false);
 
-  // v0.3.24 B32 / v0.3.28 A2: schedule native alarms so the phone rings at block start from scheduleBlocks
+  // v0.3.24 B32 / v0.3.28 A2 / v0.3.62 A6: schedule native alarms for real tasks + evening Day Close reminder
   useEffect(() => {
     let cancelled = false;
     const sync = async () => {
-      const res = await syncNativeBlockAlarms(scheduleBlocks, alarmSettings);
+      const todayDate = getDeviceCalendarDate();
+      const blocksToSync = [...scheduleBlocks];
+      if (dayCloseConfig.enabled && !checkIsDayClosed(closedDays, todayDate)) {
+        const dayOfWeek = new Date().getDay();
+        if ((dayCloseConfig.activeDays || []).includes(dayOfWeek)) {
+          const ov = dayCloseOverrides?.[todayDate];
+          const closeTime = ov?.time || dayCloseConfig.time || '21:30';
+          const dur = ov?.durationMins || dayCloseConfig.durationMins || 30;
+          blocksToSync.push({
+            id: 'b-user-dayclose',
+            title: language === 'vi' ? 'Khép lại hôm nay' : 'Wrap up today',
+            date: todayDate,
+            startTime: closeTime,
+            endTime: ov?.endTime || minutesToTime((timeToMinutes(closeTime) + dur) % 1440),
+            type: 'planning',
+            status: 'planned',
+            blockKind: 'ritual',
+            isTemplateBlock: true,
+            estimatedMinutes: dur,
+          });
+        }
+      }
+      const res = await syncNativeBlockAlarms(blocksToSync, alarmSettings);
       if (cancelled) return;
       nativeAlarmModeRef.current = res.mode;
       if (res.soundMissing && !soundMissingWarnedRef.current && alarmSettings.customSound) {
@@ -2723,6 +2746,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
+      // PRD v0.3.62 Part A7: Template frame reminder ONLY chimes/toasts if that time slot is actually free (>= 15m)
+      if (activeResolution.runningTasks.length === 0 && (blocks || []).length > 0) {
+        const todayCards = (dailyCardItems || []).filter(i => i.date === todayDate);
+        const tplSuggestions = computeTemplateSuggestionsForDate({
+          date: todayDate,
+          realItems: todayCards,
+          templateBlocks: blocks || [],
+          dayCloseConfig: undefined,
+          defaultDurationMins: defaultTaskDurationMins,
+        });
+        for (const sug of tplSuggestions) {
+          if (sug.kind !== 'template' || !sug.templateBlock) continue;
+          const sugStartMins = timeToMinutes(sug.freeStart);
+          const tplKey = `tpl_sug_${todayDate}_${sug.id}_${sug.freeStart}`;
+          if (sugStartMins === currentMinutes && !firedAlarmsRef.current.has(tplKey)) {
+            firedAlarmsRef.current.add(tplKey);
+            playGentleChime(alarmSettings.volume * 0.45);
+            setTimeout(() => stopRingSessionAudio(), 2000);
+            const sugBlock = sug.templateBlock;
+            showToast(
+              i18n.t('journal:template.suggestionNowToast', {
+                title: sug.title,
+                defaultValue: `Gợi ý lúc này: ${sug.title}`,
+              }),
+              () => {
+                materializeTemplateBlock({
+                  templateItem: {
+                    id: sugBlock.id,
+                    text: sugBlock.title,
+                    date: todayDate,
+                    start: sug.freeStart,
+                    end: minutesToTime((timeToMinutes(sug.freeStart) + sug.suggestedDurationMins) % 1440),
+                    status: 'open',
+                    carryCount: 0,
+                    origin: 'planned',
+                    isTemplateBlock: true,
+                    goalId: sugBlock.goalId,
+                    goalName: sugBlock.goalName,
+                    milestoneId: sugBlock.milestoneId,
+                    milestoneName: sugBlock.milestoneName,
+                  },
+                  date: todayDate,
+                  overrideStart: sug.freeStart,
+                  overrideDurationMins: sug.suggestedDurationMins,
+                  overrideStatus: 'open',
+                  silentUndo: false,
+                });
+              },
+              'confirmation',
+              i18n.t('journal:template.addSuggestionBtn', 'Thêm')
+            );
+            if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+              try {
+                new Notification('TAIO Time', {
+                  body: `${sug.freeStart}: ${sug.title}`,
+                  icon: '/favicon.ico',
+                });
+              } catch {}
+            }
+            break;
+          }
+        }
+      }
+
       // PRD v0.3.45 Part B3: Check ScheduledEvent reminders
       for (const ev of (scheduledEvents || [])) {
         if (!ev.reminders?.length || ev.deletedAt) continue;
@@ -2781,7 +2868,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     checkAlarmTrigger();
     const interval = setInterval(checkAlarmTrigger, 10000);
     return () => clearInterval(interval);
-  }, [alarmSettings, scheduleBlocks, scheduledEvents]);
+  }, [alarmSettings, scheduleBlocks, scheduledEvents, blocks, dailyCardItems, activeResolution.runningTasks.length, defaultTaskDurationMins, materializeTemplateBlock]);
 
   const dismissAlarm = () => {
     stopAllAlarmSounds();
@@ -3712,18 +3799,72 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         for (const b of rawBlocks) {
           const isTemplate = b.isTemplateBlock || (b.blockKind === 'ritual' && b.id !== 'b-ritual-close');
           if (isTemplate) {
-            let cleanB = b;
-            if (b.status === 'in_progress') {
-              const extra = (b.extra as Record<string, unknown> | undefined) || {};
-              const manuallyStartedAt = typeof extra.startedAt === 'number' ? extra.startedAt : undefined;
-              if (!manuallyStartedAt && computeBlockStatus(b, nowMins) !== 'in_progress') {
-                cleanB = { ...b, status: 'planned' as const };
+            // PRD v0.3.62 Part A9: Migrate ONLY user-clicked completed template overrides (with timestamp/outcome)
+            // into real DailyCardItems (manual_log); drop stale clock/phantom overrides cleanly.
+            const nextOverrides: NonNullable<TimeBlock['dailyOverrides']> = {};
+            if (b.dailyOverrides) {
+              for (const [ovDate, ov] of Object.entries(b.dailyOverrides)) {
+                if (ov.replacedBy) {
+                  nextOverrides[ovDate] = { replacedBy: ov.replacedBy };
+                  continue;
+                }
+                const hasUserDoneProof =
+                  ov.status === 'done' &&
+                  (typeof ov.completedAt === 'number' || ov.outcome === 'done_on_time' || ov.outcome === 'done_over_time');
+                if (hasUserDoneProof) {
+                  const ovStart = ov.startTime || b.startTime || '09:00';
+                  const ovEnd = ov.endTime || b.endTime || minutesToTime((timeToMinutes(ovStart) + (b.estimatedMinutes || 30)) % 1440);
+                  const alreadyCard = cards.find(
+                    c => c.date === ovDate && c.text === b.title && c.start === ovStart
+                  );
+                  if (alreadyCard) {
+                    nextOverrides[ovDate] = { replacedBy: alreadyCard.id };
+                  } else {
+                    const estSpan = Math.max(5, (timeToMinutes(ovEnd) - timeToMinutes(ovStart) + 1440) % 1440 || 30);
+                    const newCardId = `dc-tpldone-${b.id}-${ovDate}`;
+                    if (!tombstoneIds.has(newCardId)) {
+                      const migratedCard: DailyCardItem = {
+                        id: newCardId,
+                        date: ovDate,
+                        text: b.title,
+                        start: ovStart,
+                        end: ovEnd,
+                        status: 'done',
+                        goalId: b.goalId,
+                        goalName: b.goalName,
+                        milestoneId: b.milestoneId,
+                        milestoneName: b.milestoneName,
+                        carryCount: 0,
+                        origin: 'planned',
+                        recordSource: 'manual_log',
+                        confirmedAt: ov.completedAt || Date.now(),
+                        extra: {
+                          fromTemplateId: b.id,
+                          migratedFromTemplateOverride: true,
+                          blockType: b.type,
+                          estimateMins: estSpan,
+                          actualMinutes: estSpan,
+                          recordSource: 'manual_log',
+                        },
+                        updatedAt: ov.completedAt || Date.now(),
+                      };
+                      cards.push(migratedCard);
+                      migratedBlockCount++;
+                      nextOverrides[ovDate] = { replacedBy: newCardId };
+                    }
+                  }
+                } else if (ov.status === 'dropped') {
+                  nextOverrides[ovDate] = { status: 'dropped' };
+                }
               }
             }
-            if (!cleanB.isTemplateBlock && cleanB.blockKind !== 'ritual' && !cleanB.date) {
-              cleanB = { ...cleanB, date: cleanB.statusDate || todayStr };
-              migratedBlockCount++;
-            }
+            const cleanB: TimeBlock = {
+              ...b,
+              status: 'planned',
+              timeboxEndOutcome: undefined,
+              dailyStatus: undefined,
+              dailyOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+            };
             templateBlocks.push(cleanB);
           } else {
             const alreadyExists = cards.some(c => c.text === b.title && c.start === b.startTime);
@@ -4682,7 +4823,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const syncTimer = () => {
       const now = new Date();
-      const st = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en', focusTaskId, dailyCardItems);
+      const st = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en', focusTaskId, dailyCardItems, blocks);
       const targetGoal = st.block ? goals.find(g => g.id === st.block?.goalId) : undefined;
       const targetHours = targetGoal?.size === 'XS' ? 4 : targetGoal?.size === 'S' ? 10 : targetGoal?.size === 'L' ? 100 : targetGoal?.size === 'XL' ? 250 : 40;
       const spentTotalMins = (targetGoal?.actualMinutesTotal || 0);
@@ -4728,7 +4869,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncTimer();
     const ticker = setInterval(syncTimer, 2000);
     return () => clearInterval(ticker);
-  }, [scheduleBlocks, dayTemplate, language, goals, freeTimers, focusTaskId, dailyCardItems]);
+  }, [scheduleBlocks, blocks, dayTemplate, language, goals, freeTimers, focusTaskId, dailyCardItems]);
 
   return (
     <AppContext.Provider value={{

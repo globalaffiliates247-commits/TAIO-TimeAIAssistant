@@ -29,6 +29,7 @@ import { findDayToClose } from '../src/features/dayclose/model/dayToClose.ts';
 import { markDayClosed, isDayClosed, isDayHandled, getDayCloseStatus } from '../src/features/dayclose/model/closedDays.ts';
 import { evaluateElapsedTasks, evaluateManualPastTask } from '../src/features/tasks/model/autoElapsed.ts';
 import { findRecentDuplicateCard, findDuplicateCardGroups, buildMergedDuplicatePatch } from '../src/features/tasks/model/dedupTasks.ts';
+import { computeTemplateSuggestionsForDate, computeGapsWithSuggestions, findCurrentTemplateSuggestion } from '../src/features/tasks/model/templateSuggestions.ts';
 import { isMockCard, detectRemainingMockData } from '../src/features/data-transfer/model/mockCleanup.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -239,25 +240,29 @@ if (fs.existsSync(goalLedgerPath)) {
 
   const rootBlock = blocks.find(b => b.id === 'tb-dinner');
   const todaySched2 = buildTodaySchedule(blocks, dailyCardItems, today);
-  const todayDinner = todaySched2.find(b => b.id === 'tb-dinner');
 
+  // PRD v0.3.62: Template blocks stay out of real task schedule (appear only as gap suggestions)
   const rootUnchanged = rootBlock.startTime === '18:00' && rootBlock.endTime === '22:00' && rootBlock.status === 'planned';
-  const todayOverridden = todayDinner.endTime === '18:45' && todayDinner.status === 'partly_done';
+  const excludedFromRealSchedule = !todaySched2.some(b => b.id === 'tb-dinner');
 
-  if (rootUnchanged && todayOverridden) {
+  if (rootUnchanged && excludedFromRealSchedule) {
     passed++;
   } else {
-    console.error(`[FAIL] Part A.2 Template invariance failed: rootUnchanged=${rootUnchanged}, todayOverridden=${todayOverridden}`, { rootBlock, todayDinner });
+    console.error(`[FAIL] Part A.2 Template invariance failed: rootUnchanged=${rootUnchanged}, excludedFromRealSchedule=${excludedFromRealSchedule}`, { rootBlock });
     failed++;
   }
 
-  // Test A.3: Tomorrow schedule synthesized from the same blocks returns original 18:00–22:00
-  const tomorrowSched = buildTodaySchedule(blocks, dailyCardItems, tomorrow);
-  const tomorrowDinner = tomorrowSched.find(b => b.id === 'tb-dinner');
-  if (tomorrowDinner && tomorrowDinner.startTime === '18:00' && tomorrowDinner.endTime === '22:00' && tomorrowDinner.status === 'planned') {
+  // Test A.3: Tomorrow suggestions from template blocks keep original 18:00–22:00
+  const tomorrowSuggestions = computeTemplateSuggestionsForDate({
+    date: tomorrow,
+    realItems: [],
+    templateBlocks: blocks,
+  });
+  const tomorrowDinner = tomorrowSuggestions.find(s => s.id === 'tb-dinner');
+  if (tomorrowDinner && tomorrowDinner.freeStart === '18:00' && tomorrowDinner.freeEnd === '22:00') {
     passed++;
   } else {
-    console.error(`[FAIL] Part A.3 Tomorrow schedule mutated from today's stop:`, tomorrowDinner);
+    console.error(`[FAIL] Part A.3 Tomorrow suggestion mutated:`, tomorrowDinner);
     failed++;
   }
 }
@@ -864,7 +869,7 @@ for (const rt of ringTests) {
     matMissingEnd.newItem.end === '15:20' &&
     !builtToday.some(b => b.id === 'tpl-lunch') &&
     builtToday.some(b => b.id === matIntrinsic.newItem.id) &&
-    builtTomorrow.some(b => b.id === 'tpl-lunch' && b.title === 'Nghỉ trưa & Ăn');
+    !builtTomorrow.some(b => b.id === 'tpl-lunch');
 
   if (ok) passed++;
   else {
@@ -918,13 +923,15 @@ for (const rt of ringTests) {
   const r2 = resolveActiveTask([taskA, taskB], 't-a', now);
   const r3 = resolveActiveTask([pastA, taskB], 't-past', now);
   const r4 = resolveActiveTask([tplOnly], null, now);
+  const r4Sug = findCurrentTemplateSuggestion({ date: '2026-12-01', realItems: [], templateBlocks: [tplOnly], currentNowMins: 15 * 60 });
   const r5 = resolveActiveTask([taskB], 'deleted-id', now);
 
   const ok =
     r1.activeTask?.id === 't-b' && r1.runningCount === 2 &&
     r2.activeTask?.id === 't-a' &&
     r3.activeTask?.id === 't-b' &&
-    r4.activeTask?.id === 'tpl-1' && r4.isTemplateSuggestion === true && r4.runningCount === 0 &&
+    r4.activeTask === undefined && r4.isTemplateSuggestion === false && r4.runningCount === 0 &&
+    r4Sug?.id === 'tpl-1' &&
     r5.activeTask?.id === 't-b';
 
   if (ok) passed++;
@@ -1102,6 +1109,122 @@ for (const rt of ringTests) {
   if (ok) passed++;
   else {
     console.error('[FAIL] Part C / Part F dedup & mockCleanup failed', { recentDup, groups, merged, mockRep });
+    failed++;
+  }
+}
+
+// PRD v0.3.62 A-11: Template & Day Close Gap-Only Suggestions (a)-(f)
+{
+  const date = '2026-12-01';
+  const lunchTpl = {
+    id: 'tpl-lunch-a11',
+    title: 'Nghỉ trưa',
+    startTime: '12:00',
+    endTime: '13:00',
+    type: 'personal',
+    status: 'planned',
+    isTemplateBlock: true,
+    blockKind: 'routine',
+  };
+  const morningTpl = {
+    id: 'tpl-morning-a11',
+    title: 'Lập kế hoạch ngày',
+    startTime: '08:00',
+    endTime: '09:00',
+    type: 'deep',
+    status: 'planned',
+    isTemplateBlock: true,
+    blockKind: 'routine',
+  };
+  const dayCloseCfg = {
+    enabled: true,
+    hour: 21,
+    minute: 30,
+    activeDays: [0, 1, 2, 3, 4, 5, 6],
+  };
+
+  // (a) Template 12:00-13:00 with no real tasks -> 1 suggestion 12:00-13:00 (freeMins: 60)
+  const sugA = computeTemplateSuggestionsForDate({
+    date,
+    realItems: [],
+    templateBlocks: [lunchTpl],
+  });
+  const okA =
+    sugA.length === 1 &&
+    sugA[0].freeStart === '12:00' &&
+    sugA[0].freeEnd === '13:00' &&
+    sugA[0].freeMins === 60;
+
+  // (b) Template 12:00-13:00 with real task 12:00-12:50 -> 10 free mins (< 15m) -> 0 suggestions
+  const sugB = computeTemplateSuggestionsForDate({
+    date,
+    realItems: [{ id: 'r-b', date, text: 'Việc dài', start: '12:00', end: '12:50', status: 'open', carryCount: 0 }],
+    templateBlocks: [lunchTpl],
+  });
+  const okB = sugB.length === 0;
+
+  // (c) Template 12:00-13:00 with real task 12:00-12:30 -> 1 suggestion 12:30-13:00 (freeMins: 30)
+  const sugC = computeTemplateSuggestionsForDate({
+    date,
+    realItems: [{ id: 'r-c', date, text: 'Việc nửa buổi', start: '12:00', end: '12:30', status: 'done', carryCount: 0 }],
+    templateBlocks: [lunchTpl],
+  });
+  const okC =
+    sugC.length === 1 &&
+    sugC[0].freeStart === '12:30' &&
+    sugC[0].freeEnd === '13:00' &&
+    sugC[0].freeMins === 30;
+
+  // (d) Day Close 21:30 (30m) empty evening vs occupied 21:00-22:00
+  const sugDEmpty = computeTemplateSuggestionsForDate({
+    date,
+    realItems: [],
+    templateBlocks: [],
+    dayCloseConfig: dayCloseCfg,
+    isDayClosed: false,
+  });
+  const sugDOccupied = computeTemplateSuggestionsForDate({
+    date,
+    realItems: [{ id: 'r-d', date, text: 'Họp tối', start: '21:00', end: '22:00', status: 'open', carryCount: 0 }],
+    templateBlocks: [],
+    dayCloseConfig: dayCloseCfg,
+    isDayClosed: false,
+  });
+  const okD =
+    sugDEmpty.length === 1 &&
+    sugDEmpty[0].kind === 'dayclose' &&
+    sugDEmpty[0].freeStart === '21:30' &&
+    sugDOccupied.filter(s => s.kind === 'dayclose').length === 0;
+
+  // (e) Past template 08:00-09:00 at 17:00 -> computeBlockStatus stays 'planned' (never auto-done), excluded from buildTodaySchedule
+  const pastTplStatus = computeBlockStatus(morningTpl, 17 * 60, date);
+  const builtTodayE = buildTodaySchedule([morningTpl], [], date);
+  const okE = pastTplStatus === 'planned' && builtTodayE.length === 0;
+
+  // (f) Materializing (c) suggestion fits free window (12:30-13:00, 30m <= 30m free)
+  const matF = sugC[0]
+    ? materializeTemplateAsDailyCard({
+        templateId: sugC[0].templateBlock?.id || lunchTpl.id,
+        templateTitle: sugC[0].title,
+        templateStart: sugC[0].slotStart,
+        templateEnd: sugC[0].slotEnd,
+        templateEstimatedMinutes: sugC[0].suggestedDurationMins,
+        date,
+        overrideStart: sugC[0].freeStart,
+        overrideDurationMins: sugC[0].suggestedDurationMins,
+      })
+    : null;
+  const okF =
+    Boolean(matF) &&
+    matF.newItem.start === '12:30' &&
+    matF.newItem.end === '13:00' &&
+    matF.durationMins === 30 &&
+    matF.durationMins <= sugC[0].freeMins;
+
+  if (okA && okB && okC && okD && okE && okF) {
+    passed++;
+  } else {
+    console.error('[FAIL] PRD v0.3.62 A-11 vectors failed', { okA, okB, okC, okD, okE, okF, sugA, sugB, sugC, sugDEmpty, sugDOccupied, pastTplStatus, matF });
     failed++;
   }
 }

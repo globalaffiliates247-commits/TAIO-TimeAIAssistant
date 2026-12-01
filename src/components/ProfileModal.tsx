@@ -94,6 +94,10 @@ export const ProfileModal: React.FC = () => {
     resetCustomAreaNames,
     defaultTaskDurationMins,
     setDefaultTaskDurationMins,
+    dayCloseConfig,
+    setDayCloseConfig,
+    dayCloseOverrides,
+    setDayCloseOverrides,
   } = useApp();
 
   const { t } = useT('settings');
@@ -788,6 +792,78 @@ export const ProfileModal: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              {/* PRD v0.3.62 Part A6: Day Close shortcut & today's override indicator */}
+              {(() => {
+                const nowD = new Date();
+                const todayKey = `${nowD.getFullYear()}-${String(nowD.getMonth() + 1).padStart(2, '0')}-${String(nowD.getDate()).padStart(2, '0')}`;
+                const todayOvTime = dayCloseOverrides?.[todayKey]?.time;
+                const hasCustomToday = Boolean(todayOvTime && todayOvTime !== dayCloseConfig.time);
+                return (
+                  <div className="pt-2 border-t border-slate-200/80">
+                    <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/80 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-bold text-amber-950">
+                            {t('settings.dayCloseShortcutTitle', 'Khép lại ngày buổi tối')}
+                          </h4>
+                          <p className="text-[11px] text-amber-900/80 mt-0.5">
+                            {hasCustomToday
+                              ? t('settings.dayCloseOverrideInfo', {
+                                  todayTime: todayOvTime,
+                                  defaultTime: dayCloseConfig.time,
+                                  defaultValue: `Hôm nay: ${todayOvTime} · Mặc định: ${dayCloseConfig.time}`,
+                                })
+                              : t('settings.dayCloseDefaultDesc', {
+                                  defaultTime: dayCloseConfig.time,
+                                  defaultValue: `Giờ nhắc mặc định hằng ngày: ${dayCloseConfig.time}`,
+                                })}
+                          </p>
+                        </div>
+                        <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={dayCloseConfig.enabled}
+                            onChange={e => setDayCloseConfig({ ...dayCloseConfig, enabled: e.target.checked })}
+                            className="sr-only peer"
+                          />
+                          <div className="w-9 h-5 bg-slate-200 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-600"></div>
+                        </label>
+                      </div>
+                      {dayCloseConfig.enabled && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-200/60 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] font-medium text-amber-900">
+                              {t('settings.dayCloseDefaultTimeLabel', 'Giờ mặc định:')}
+                            </span>
+                            <input
+                              type="time"
+                              value={dayCloseConfig.time}
+                              onChange={e => setDayCloseConfig({ ...dayCloseConfig, time: e.target.value })}
+                              className="px-2 py-1 rounded-lg border border-amber-300 bg-white font-mono text-xs text-slate-900 font-bold"
+                            />
+                          </div>
+                          {hasCustomToday && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDayCloseOverrides(prev => {
+                                  const next = { ...prev };
+                                  delete next[todayKey];
+                                  return next;
+                                });
+                              }}
+                              className="text-[11px] font-semibold underline text-amber-800 hover:text-amber-950 cursor-pointer"
+                            >
+                              {t('settings.dayCloseResetDefaultBtn', 'Về mặc định')}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* PRD FIX v0.3.30 Part E1: Cá nhân -> Ghim đồng hồ & Hướng dẫn Widget */}
               <div className="pt-2 border-t border-slate-200/80 space-y-3">

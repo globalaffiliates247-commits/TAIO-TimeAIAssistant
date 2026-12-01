@@ -163,12 +163,22 @@
     "hide": "Hide template frames",
     "show": "Show template frames",
     "skippedToday": "Skipped fixed frame for today",
-    "fixedLabel": "Fixed schedule template"
+    "fixedLabel": "Fixed schedule template",
+    "materializedToast": "Added \"{{title}}\" ({{start}}–{{end}})",
+    "addSuggestionBtn": "Add",
+    "hideSuggestionToday": "Hide this suggestion today",
+    "hideSuggestionTodayShort": "Hide today",
+    "moreSuggestionsCount": "+{{count}} more",
+    "suggestionNowToast": "Suggested now: {{title}}"
   },
   "dayClose": {
     "pastUnclosedBanner": "This day is not closed yet",
     "closeThisDayCta": "Close this day",
-    "unclosedBadge": "Unclosed"
+    "unclosedBadge": "Unclosed",
+    "suggestionTitle": "Wrap up today",
+    "closeNowLink": "Wrap up",
+    "resetDefaultTime": "Reset to default",
+    "changeTodayTime": "Change today's time"
   },
   "autoElapsed": {
     "manualPastLogged": "Logged \"{{title}}\" ({{start}}–{{end}}) as done.",
@@ -188,7 +198,17 @@
     "optContinueLater": "Continue later"
   },
   "gap": {
-    "added": "✓ Added \"{{title}}\" ({{start}} – {{end}})"
+    "added": "✓ Added \"{{title}}\" ({{start}} – {{end}})",
+    "inputPlaceholder": "What to do during this time?",
+    "maxMins": "max {{mins}}m",
+    "clickToAddTitle": "Click to quickly add a task into this gap",
+    "dropHere": "Drop into gap",
+    "standaloneFree": "Free {{start}}–{{end}}",
+    "freeRange": "You have {{duration}} free until {{end}}",
+    "suggestPrefix": "Suggested:",
+    "placeBtn": "Schedule",
+    "placeFitBtn": "Fit {{mins}}m",
+    "otherBtn": "Skip"
   },
   "dedup": {
     "alreadyExists": "This task already exists"

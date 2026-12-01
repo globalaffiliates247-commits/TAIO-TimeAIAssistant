@@ -12,90 +12,27 @@ export function buildTodaySchedule(
   blocks: TimeBlock[] = [],
   dailyCardItems: DailyCardItem[] = [],
   today: string,
-  dayCloseConfig?: { enabled: boolean; time: string; activeDays: number[]; durationMins?: number },
-  dayCloseOverrides?: Record<string, { time: string; endTime?: string; durationMins?: number; status?: import('@/types').BlockStatus; count?: number; history?: Array<{ from: string; to: string; at: number }> }>,
+  _dayCloseConfig?: { enabled: boolean; time: string; activeDays: number[]; durationMins?: number },
+  _dayCloseOverrides?: Record<string, { time: string; endTime?: string; durationMins?: number; status?: import('@/types').BlockStatus; count?: number; history?: Array<{ from: string; to: string; at: number }> }>,
   defaultDurationMins: number = DEFAULT_DURATION
 ): TimeBlock[] {
-  // 1. Existing template blocks and user blocks from blocks array (excluding old dc- blocks and purged mock b-ritual-close)
-  const baseBlocks = (blocks || [])
-    .filter(b => {
-      if (b.id.startsWith('dc-') || b.id === 'b-ritual-close') return false;
-      const isTemplateOrRitual = Boolean(
-        b.isTemplateBlock ||
-        b.blockKind === 'ritual' ||
-        b.taskSource === 'template_schedule' ||
-        b.id === 'b-user-dayclose' ||
-        b.id === 'b-10'
-      );
-      if (isTemplateOrRitual) {
-        // PRD v0.3.61 Part J3: Hide template block on `today` once materialized into a DailyCardItem
-        const todayOv = b.dailyOverrides?.[today];
-        if (todayOv?.replacedBy) {
-          return false;
-        }
-        return true;
-      }
-      // PRD v0.3.56 Phần A2: User-created blocks only enter schedule if date === today
-      if (b.date) {
-        return b.date === today;
-      }
-      // Legacy unmigrated blocks: only if statusDate === today
-      return b.statusDate === today;
-    })
-    .map(b => {
-      // Apply today's daily override if present for recurring template blocks
-      if ((b.isTemplateBlock || b.blockKind === 'ritual') && b.dailyOverrides && b.dailyOverrides[today]) {
-        const ov = b.dailyOverrides[today];
-        return {
-          ...b,
-          date: today,
-          startTime: ov.startTime || b.startTime,
-          endTime: ov.endTime || b.endTime,
-          status: ov.status || b.status,
-          statusDate: today,
-        };
-      }
-      return b.isTemplateBlock || b.blockKind === 'ritual' ? { ...b, date: today } : b;
-    });
-
-  // v0.3.34 Part A2.3 & v0.3.36 Part E: Single synthesized Day Close block from user configuration
-  if (dayCloseConfig && dayCloseConfig.enabled) {
-    const [y, m, d] = (today || '').split('-').map(Number);
-    const dayDate = (y && m && d) ? new Date(y, m - 1, d) : new Date();
-    const dayOfWeek = dayDate.getDay();
-    if ((dayCloseConfig.activeDays || []).includes(dayOfWeek)) {
-      const hasCloseBlock = baseBlocks.some(b => b.id === 'b-user-dayclose');
-      if (!hasCloseBlock) {
-        const todayOverride = dayCloseOverrides?.[today];
-        const closeTime = todayOverride?.time || dayCloseConfig.time || '21:30';
-        const dur = todayOverride?.durationMins || dayCloseConfig.durationMins || 15;
-        const [ch, cm] = closeTime.split(':').map(Number);
-        const endMins = ((ch || 21) * 60 + (cm || 30) + dur) % 1440;
-        const endH = String(Math.floor(endMins / 60)).padStart(2, '0');
-        const endM = String(endMins % 60).padStart(2, '0');
-        const effectiveStatus = todayOverride?.status || 'planned';
-        baseBlocks.push({
-          id: 'b-user-dayclose',
-          title: 'Khép lại hôm nay',
-          date: today,
-          startTime: closeTime,
-          endTime: todayOverride?.endTime || `${endH}:${endM}`,
-          type: 'planning',
-          status: effectiveStatus,
-          statusDate: today,
-          dailyStatus: {
-            [today]: { status: effectiveStatus },
-          },
-          dailyOverrides: todayOverride ? { [today]: { ...todayOverride, status: effectiveStatus } } : undefined,
-          isTemplateBlock: true,
-          blockKind: 'ritual',
-          estimatedMinutes: dur,
-          ageDays: 1,
-          taskSource: 'template_schedule',
-        });
-      }
+  // 1. PRD v0.3.62 Part A1/A3: Schedule only contains REAL tasks (never template blocks or synthesized b-user-dayclose)
+  const baseBlocks = (blocks || []).filter(b => {
+    if (b.id.startsWith('dc-') || b.id === 'b-ritual-close' || b.id === 'b-user-dayclose') return false;
+    const isTemplateOrRitual = Boolean(
+      b.isTemplateBlock ||
+      b.blockKind === 'ritual' ||
+      b.taskSource === 'template_schedule' ||
+      b.id === 'b-10'
+    );
+    if (isTemplateOrRitual) {
+      return false;
     }
-  }
+    if (b.date) {
+      return b.date === today;
+    }
+    return b.statusDate === today;
+  });
 
   // 2. Map today's timed daily card items to TimeBlock
   const todayItems = (dailyCardItems || []).filter(

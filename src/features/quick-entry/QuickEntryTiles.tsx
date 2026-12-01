@@ -14,6 +14,7 @@ import { TimeBlock } from '@/types';
 export const QuickEntryTiles: React.FC = () => {
   const {
     scheduleBlocks,
+    blocks,
     dayTemplate,
     dailyCardItems,
     currentBlock,
@@ -47,7 +48,7 @@ export const QuickEntryTiles: React.FC = () => {
 
   // Active in-progress block (via single resolver clockState) or next planned block
   const nowMins = getDeviceTimeMinutes();
-  const liveClockState = clockState(scheduleBlocks, dayTemplate, new Date(nowSec), language as 'vi' | 'en', focusTaskId, dailyCardItems);
+  const liveClockState = clockState(scheduleBlocks, dayTemplate, new Date(nowSec), language as 'vi' | 'en', focusTaskId, dailyCardItems, blocks);
   const inProgressBlock = liveClockState.mode === 'task' ? liveClockState.block : null;
   const nextPlannedBlock = scheduleBlocks
     .filter(b => computeBlockStatus(b, nowMins) === 'planned')
@@ -99,7 +100,7 @@ export const QuickEntryTiles: React.FC = () => {
   const handleClockTileClick = () => {
     // If desktop electron has clock window API, trigger it
     if (typeof window !== 'undefined' && (window as any).taioAPI?.openClockWindow) {
-      const st = clockState(scheduleBlocks, dayTemplate, new Date(), language as 'vi' | 'en', focusTaskId, dailyCardItems);
+      const st = clockState(scheduleBlocks, dayTemplate, new Date(), language as 'vi' | 'en', focusTaskId, dailyCardItems, blocks);
       openClockWindowWithSync({
         taskId: st.block?.id || null,
         title: st.title,

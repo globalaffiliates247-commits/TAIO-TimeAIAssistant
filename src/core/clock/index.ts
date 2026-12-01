@@ -152,6 +152,12 @@ export function computeBlockStatus(
     return effectiveStatus;
   }
 
+  // PRD v0.3.62 Part A3: Fixed template frames & rituals NEVER auto-complete as 'done' or become 'in_progress' by clock time.
+  // They remain pure theoretical suggestions ('planned') unless suppressed/dropped for today (handled above).
+  if (isTemplateOrRitual) {
+    return 'planned';
+  }
+
   // PRD v0.3.56 Phần A4: If block belongs to another day, never return in_progress
   if (block.date && block.date !== currentDate) {
     return 'planned';
@@ -168,18 +174,6 @@ export function computeBlockStatus(
   }
   if (nowMinutes >= start && nowMinutes < end) {
     return 'in_progress';
-  }
-
-  // nowMinutes >= end
-  // PRD v0.3.33 Part F1.3 / v0.3.36 Part E: Fixed template blocks (eating, sleeping, commute)
-  // auto-complete as done when timebox ends without prompt, EXCEPT Day Close ritual
-  const isCloseDayRitual = 
-    block.id === 'b-user-dayclose' || 
-    block.id === 'b-ritual-close' || 
-    (Boolean(block.title) && (block.title!.toLowerCase().includes('khép') || block.title!.toLowerCase().includes('đóng ngày')));
-
-  if (isTemplateOrRitual && !isCloseDayRitual) {
-    return 'done';
   }
 
   return 'unconfirmed';

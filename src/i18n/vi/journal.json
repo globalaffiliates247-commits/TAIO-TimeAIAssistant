@@ -163,12 +163,22 @@
     "hide": "Ẩn khung cố định",
     "show": "Hiện khung cố định",
     "skippedToday": "Đã bỏ qua khung cố định hôm nay",
-    "fixedLabel": "Khung cố định theo lịch mẫu"
+    "fixedLabel": "Khung cố định theo lịch mẫu",
+    "materializedToast": "Đã thêm \"{{title}}\" ({{start}}–{{end}})",
+    "addSuggestionBtn": "Thêm",
+    "hideSuggestionToday": "Ẩn gợi ý này hôm nay",
+    "hideSuggestionTodayShort": "Ẩn hôm nay",
+    "moreSuggestionsCount": "+{{count}} gợi ý khác",
+    "suggestionNowToast": "Gợi ý lúc này: {{title}}"
   },
   "dayClose": {
     "pastUnclosedBanner": "Ngày này chưa khép",
     "closeThisDayCta": "Khép ngày này",
-    "unclosedBadge": "Chưa khép"
+    "unclosedBadge": "Chưa khép",
+    "suggestionTitle": "Khép lại hôm nay",
+    "closeNowLink": "Khép ngày",
+    "resetDefaultTime": "Về mặc định",
+    "changeTodayTime": "Đổi giờ hôm nay"
   },
   "autoElapsed": {
     "manualPastLogged": "Đã ghi nhận \"{{title}}\" ({{start}}–{{end}}) đã xong.",
@@ -188,7 +198,17 @@
     "optContinueLater": "Cần làm tiếp"
   },
   "gap": {
-    "added": "✓ Đã thêm \"{{title}}\" ({{start}} – {{end}})"
+    "added": "✓ Đã thêm \"{{title}}\" ({{start}} – {{end}})",
+    "inputPlaceholder": "Làm gì trong lúc này?",
+    "maxMins": "tối đa {{mins}}p",
+    "clickToAddTitle": "Bấm để gõ nhanh việc vào khung giờ này",
+    "dropHere": "Thả vào khoảng trống",
+    "standaloneFree": "Trống {{start}}–{{end}}",
+    "freeRange": "Bạn có {{duration}} trống đến {{end}}",
+    "suggestPrefix": "Gợi ý:",
+    "placeBtn": "Xếp vào",
+    "placeFitBtn": "Xếp {{mins}}p",
+    "otherBtn": "Khác"
   },
   "dedup": {
     "alreadyExists": "Việc này đã có"

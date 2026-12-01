@@ -96,6 +96,11 @@
     "purgeLegacyMockBtn": "Xoá hết & ghi bia mộ",
     "defaultDurationTitle": "Thời lượng mặc định cho việc chưa ước tính",
     "defaultDurationDesc": "Dùng khi việc có giờ bắt đầu nhưng không ghi giờ kết thúc hay số phút.",
-    "minutesUnit": "phút"
+    "minutesUnit": "phút",
+    "dayCloseShortcutTitle": "Khép lại ngày buổi tối",
+    "dayCloseOverrideInfo": "Hôm nay: {{todayTime}} · Mặc định: {{defaultTime}}",
+    "dayCloseDefaultDesc": "Giờ nhắc mặc định hằng ngày: {{defaultTime}}",
+    "dayCloseDefaultTimeLabel": "Giờ mặc định:",
+    "dayCloseResetDefaultBtn": "Về mặc định"
   }
 }

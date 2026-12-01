@@ -8,7 +8,7 @@ import { formatDuration, formatDurationClock } from '@/i18n/format';
 import { Clock, Hourglass, Coffee } from 'lucide-react';
 
 export const HeaderClockPill: React.FC = () => {
-  const { scheduleBlocks, dayTemplate, language, setCurrentTab, currentBlock, focusTaskId, dailyCardItems } = useApp();
+  const { scheduleBlocks, blocks, dayTemplate, language, setCurrentTab, currentBlock, focusTaskId, dailyCardItems } = useApp();
   const [, setTick] = useState(0);
 
   // 1-second ticker for live pill update
@@ -18,7 +18,7 @@ export const HeaderClockPill: React.FC = () => {
   }, []);
 
   const now = new Date();
-  const st = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en', focusTaskId, dailyCardItems);
+  const st = clockState(scheduleBlocks, dayTemplate, now, language as 'vi' | 'en', focusTaskId, dailyCardItems, blocks);
   const nowMins = getDeviceTimeMinutes();
 
   let displayText = '';

@@ -19,7 +19,11 @@ import {
   evaluateStartTaskStep,
   type StartTaskDecisionOptions,
   evaluateManualPastTask,
+  computeGapsWithSuggestions,
+  type GapWithSuggestions,
+  type TemplateSuggestionItem,
 } from '@/features/tasks';
+import { getStorageItemSync, setStorageItemSync } from '@/core/storage/durableStorage';
 import { IconHourglass, IconLock, IconSpark, IconOverlap } from './StickyIcons';
 import { LiveClockStrip } from '@/features/quick-entry';
 import { MotivationSticker } from '@/features/motivation';
@@ -49,6 +53,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     moveDailyCardItemsToDate,
     materializeTemplateBlock,
     goals,
+    blocks,
     scheduleBlocks,
     setBlocks,
     setCloseDayModalOpen,
@@ -59,6 +64,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     currentBlock,
     setFocusTaskId,
     defaultTaskDurationMins,
+    dayCloseConfig,
     dayCloseOverrides,
     setDayCloseOverrides,
     closedDays,
@@ -271,67 +277,14 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
 
   const rawDayItems = dailyCardItems.filter(i => i.date === day && i.status !== 'dropped' && i.status !== 'carried');
 
-  // Part E3.1: Read unified scheduleBlocks for today, or dailyCardItems for other days
+  // PRD v0.3.62 Part A1 & A3: Day Sheet ONLY lists real tasks (dailyCardItems) and scheduled events.
+  // Template frames & Day Close are NEVER rendered as task lines here; they live exclusively as gap suggestions.
   const timed = useMemo(() => {
-    let baseTimed: Array<DailyCardItem & { isTemplateBlock?: boolean; isScheduledEvent?: boolean; occurrence?: EventOccurrence }> = [];
-    if (isToday && scheduleBlocks) {
-      baseTimed = scheduleBlocks
-        .filter(b => Boolean(b.startTime && b.endTime) && b.status !== 'dropped')
-        .filter(b => {
-          if (!showTemplateBlocks && (b.isTemplateBlock || b.blockKind === 'ritual' || b.id === 'b-10' || b.id === 'b-user-dayclose' || b.id === 'b-ritual-close')) {
-            return false;
-          }
-          return true;
-        })
-        .map(b => {
-          const isTemplate = Boolean(b.isTemplateBlock || b.blockKind === 'ritual' || b.id === 'b-10' || b.id === 'b-user-dayclose' || b.id === 'b-ritual-close');
-          const computed = computeBlockStatus(b, getDeviceTimeMinutes(), day);
-          const isDone = computed === 'done';
-          const isLeft = computed === 'partly_done';
-          const isAutoDone = b.status === 'auto_done';
-          const isAwaitingConfirm = b.status === 'awaiting_confirm';
-          const override = b.dailyOverrides?.[day];
-          const start = override?.startTime || b.startTime;
-          const end = override?.endTime || b.endTime;
-          const cardItem = (dailyCardItems || []).find(c => c.id === b.id);
-          const children = b.children || cardItem?.children;
-          return {
-            id: b.id,
-            text: b.title,
-            start,
-            end,
-            date: day,
-            status: isAutoDone
-              ? ('auto_done' as const)
-              : isAwaitingConfirm
-                ? ('awaiting_confirm' as const)
-                : isDone
-                  ? ('done' as const)
-                  : isLeft
-                    ? ('left' as const)
-                    : b.status === 'in_progress'
-                      ? ('in_progress' as const)
-                      : ('open' as const),
-            carryCount: 0,
-            origin: 'planned' as const,
-            goalId: b.goalId,
-            goalName: b.goalName,
-            milestoneId: b.milestoneId,
-            milestoneName: b.milestoneName,
-            nextStep: b.nextStep,
-            isTemplateBlock: isTemplate,
-            recordSource: cardItem?.recordSource,
-            isDefaultEstimate: cardItem?.isDefaultEstimate,
-            extra: b.extra,
-            children,
-            extensions: b.extensions || cardItem?.extensions,
-          } as DailyCardItem & { isTemplateBlock?: boolean };
-        });
-    } else {
-      baseTimed = (rawDayItems.filter(i => i.start) as Array<DailyCardItem & { isTemplateBlock?: boolean }>);
-    }
+    const baseTimed: Array<DailyCardItem & { isTemplateBlock?: boolean; isScheduledEvent?: boolean; occurrence?: EventOccurrence }> =
+      rawDayItems
+        .filter(i => i.start && !i.isTemplateBlock)
+        .map(i => ({ ...i, isTemplateBlock: false }));
 
-    // PRD v0.3.45 Part B2: Merge timed occurrences into schedule sorted by time
     const eventItems: Array<DailyCardItem & { isTemplateBlock?: boolean; isScheduledEvent?: boolean; occurrence?: EventOccurrence }> = timedOccurrences.map(o => ({
       id: `occ-${o.eventId}-${o.date}`,
       text: o.title,
@@ -349,13 +302,92 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     }));
 
     return [...baseTimed, ...eventItems].sort((a, b) => toMins(a.start!) - toMins(b.start!));
-  }, [isToday, scheduleBlocks, showTemplateBlocks, rawDayItems, day, timedOccurrences, dailyCardItems]);
+  }, [rawDayItems, day, timedOccurrences]);
 
-  // PRD v0.3.61 Part J2: Real task count excludes template blocks and scheduled calendar events
+  // PRD v0.3.62 Part A3: Real task count only includes real timed tasks
   const realTimedCount = useMemo(
-    () => timed.filter(t => !t.isTemplateBlock && !(t as any).isScheduledEvent).length,
+    () => timed.filter(t => !(t as any).isScheduledEvent).length,
     [timed]
   );
+
+  // PRD v0.3.62 Part A4 & A6: Per-day dismissed template suggestions + UI expansion state
+  const [dismissedSuggestionsMap, setDismissedSuggestionsMap] = useState<Record<string, string[]>>(() =>
+    getStorageItemSync<Record<string, string[]>>('taio_dismissed_template_suggestions', {})
+  );
+  const [expandedSuggestionGaps, setExpandedSuggestionGaps] = useState<Record<string, boolean>>({});
+  const [editingDayCloseTimeGapKey, setEditingDayCloseTimeGapKey] = useState<string | null>(null);
+  const dismissedTemplateIds = useMemo(
+    () => dismissedSuggestionsMap[day] || [],
+    [dismissedSuggestionsMap, day]
+  );
+
+  const dismissSuggestionForDay = (sugId: string) => {
+    setDismissedSuggestionsMap(prev => {
+      const existing = prev[day] || [];
+      if (existing.includes(sugId)) return prev;
+      const next = { ...prev, [day]: [...existing, sugId] };
+      setStorageItemSync('taio_dismissed_template_suggestions', next);
+      return next;
+    });
+  };
+
+  const handleAcceptTemplateSuggestion = (sug: TemplateSuggestionItem) => {
+    if (!sug.templateBlock) return;
+    const isPastDaySheet = day < today;
+    const created = materializeTemplateBlock({
+      templateItem: {
+        id: sug.templateBlock.id,
+        text: sug.templateBlock.title,
+        date: day,
+        start: sug.freeStart,
+        end: toTime((toMins(sug.freeStart) + sug.suggestedDurationMins) % 1440),
+        status: isPastDaySheet ? 'done' : 'open',
+        carryCount: 0,
+        origin: 'planned',
+        isTemplateBlock: true,
+        goalId: sug.templateBlock.goalId,
+        goalName: sug.templateBlock.goalName,
+        milestoneId: sug.templateBlock.milestoneId,
+        milestoneName: sug.templateBlock.milestoneName,
+      },
+      date: day,
+      overrideText: sug.title,
+      overrideStart: sug.freeStart,
+      overrideDurationMins: sug.suggestedDurationMins,
+      overrideStatus: isPastDaySheet ? 'done' : 'open',
+      overrideExtra: isPastDaySheet
+        ? { recordSource: 'manual_log', isManualPast: true, estimateMins: sug.suggestedDurationMins }
+        : { estimateMins: sug.suggestedDurationMins },
+      silentUndo: true,
+    });
+    if (isPastDaySheet) {
+      updateDailyCardItem(created.id, {
+        recordSource: 'manual_log',
+        confirmedAt: Date.now(),
+      });
+    }
+    showToast?.(
+      t('journal:template.materializedToast', {
+        title: created.text,
+        start: created.start,
+        end: created.end,
+        defaultValue: `Đã thêm "${created.text}" (${created.start}–${created.end})`,
+      }),
+      () => {
+        removeDailyCardItem(created.id);
+        setBlocks(prev =>
+          prev.map(b => {
+            if (b.id !== sug.templateBlock!.id || !b.dailyOverrides?.[day]) return b;
+            const nextOv = { ...b.dailyOverrides };
+            delete nextOv[day];
+            return { ...b, dailyOverrides: nextOv, updatedAt: Date.now() };
+          })
+        );
+      },
+      'confirmation',
+      t('common.undo', 'Hoàn tác')
+    );
+  };
 
   // PRD v0.3.61 Part H5: Items awaiting user confirmation or auto-logged on this day
   const autoConfirmableItems = useMemo(
@@ -373,10 +405,59 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
   const leftover = dailyCardItems.filter(
     i => i.date < day && (i.status === 'open' || i.status === 'left' || i.status === 'in_progress')
   );
-  const gaps = findGaps(timed, nowMins);
+  const gapSlots: GapWithSuggestions[] = useMemo(() => {
+    return computeGapsWithSuggestions({
+      date: day,
+      realItems: timed,
+      templateBlocks: showTemplateBlocks ? (blocks || []) : [],
+      dayCloseConfig: showTemplateBlocks ? dayCloseConfig : undefined,
+      dayCloseOverrideForDate: dayCloseOverrides?.[day],
+      isDayClosed: getDayCloseStatus(closedDays, day) === 'closed',
+      dismissedIds: dismissedTemplateIds,
+      nowMins: isToday ? nowMins : 0,
+      defaultDurationMins: defaultTaskDurationMins,
+      dayCloseTitle: t('journal:dayClose.suggestionTitle', 'Khép lại hôm nay'),
+    });
+  }, [
+    day,
+    timed,
+    showTemplateBlocks,
+    blocks,
+    dayCloseConfig,
+    dayCloseOverrides,
+    closedDays,
+    dismissedTemplateIds,
+    isToday,
+    nowMins,
+    defaultTaskDurationMins,
+    t,
+  ]);
+  const gaps = useMemo(() => gapSlots.filter(g => !g.isStandaloneSlot), [gapSlots]);
   const gapAfter = new Map(gaps.map(g => [g.afterId, g]));
   const boundIds = new Set(gaps.map(g => timed.find(t => t.start === g.end)?.id));
   const overlapIds = useMemo(() => findOverlapItemIds(timed), [timed]);
+
+  const timelineEntries = useMemo(() => {
+    type TimelineEntry =
+      | { kind: 'task'; sortMins: number; key: string; item: (typeof timed)[number] }
+      | { kind: 'gap'; sortMins: number; key: string; gap: GapWithSuggestions };
+    const taskEntries: TimelineEntry[] = timed.map(it => ({
+      kind: 'task',
+      sortMins: toMins(it.start!),
+      key: `task-${it.id}`,
+      item: it,
+    }));
+    const gapEntries: TimelineEntry[] = gapSlots.map((g, idx) => ({
+      kind: 'gap',
+      sortMins: toMins(g.start),
+      key: `gap-${g.start}-${g.end}-${idx}`,
+      gap: g,
+    }));
+    return [...taskEntries, ...gapEntries].sort((a, b) => {
+      if (a.sortMins !== b.sortMins) return a.sortMins - b.sortMins;
+      return a.kind === 'task' ? -1 : 1;
+    });
+  }, [timed, gapSlots]);
 
   // Composer for timed lines (prefilled with the next free time after accepting a duration)
   const [draft, setDraft] = useState('');
@@ -1877,7 +1958,274 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
         </div>
       )}
 
-      {timed.map(it => {
+      {timelineEntries.map(entry => {
+        if (entry.kind === 'gap') {
+          const gap = entry.gap;
+          const sug = !gap.isStandaloneSlot ? suggestForGap(flex, taken, gap.mins, dailyCardItems) : undefined;
+          if (sug) taken.add(sug.id);
+          const isExpanded = Boolean(expandedSuggestionGaps[entry.key]);
+          const visibleTplSuggestions = isExpanded ? gap.suggestions : gap.suggestions.slice(0, 2);
+          const hiddenCount = Math.max(0, gap.suggestions.length - visibleTplSuggestions.length);
+
+          return (
+            <div key={entry.key} className="space-y-1">
+              {activeGapInput?.start === gap.start ? (
+                <div className="flex items-center gap-2 py-1 px-2 my-0.5 rounded-lg bg-amber-50/90 border border-amber-300 shadow-2xs">
+                  <span className="font-semibold text-xs font-mono text-amber-900 shrink-0">{gap.start}</span>
+                  <input
+                    type="text"
+                    autoFocus
+                    enterKeyHint="done"
+                    value={activeGapInput.text}
+                    onChange={(e) => setActiveGapInput({ ...activeGapInput, text: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCommitGapInput(gap);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setActiveGapInput(null);
+                      }
+                    }}
+                    onBlur={() => {
+                      if (activeGapInput?.text.trim()) {
+                        handleCommitGapInput(gap);
+                      } else {
+                        setActiveGapInput(null);
+                      }
+                    }}
+                    placeholder={t('journal:gap.inputPlaceholder', 'Làm gì trong lúc này?')}
+                    className="flex-1 bg-transparent border-none outline-none text-sm text-slate-800 placeholder-amber-700/50"
+                  />
+                  <span className="text-[11px] text-amber-700/70 font-mono shrink-0">
+                    {t('journal:gap.maxMins', { mins: gap.mins, defaultValue: `tối đa ${gap.mins}p` })}
+                  </span>
+                </div>
+              ) : (
+                <div
+                  onClick={() => setActiveGapInput({ start: gap.start, text: '' })}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dragOverTarget?.time !== gap.start) {
+                      setDragOverTarget({ type: 'gap', time: gap.start });
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverTarget?.time === gap.start) setDragOverTarget(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    handlePerformDrop(gap.start, { fitGap: true });
+                  }}
+                  className={`group flex items-center gap-2 text-sm py-1 px-1.5 rounded-lg transition-all cursor-pointer hover:bg-amber-50/60 ${
+                    dragOverTarget?.type === 'gap' && dragOverTarget.time === gap.start
+                      ? 'bg-amber-100/70 border-2 border-dashed border-[var(--taio-brand)]'
+                      : ''
+                  }`}
+                  style={{ color: c.muted }}
+                  title={t('journal:gap.clickToAddTitle', 'Bấm để gõ nhanh việc vào khung giờ này')}
+                >
+                  {dragOverTarget?.type === 'gap' && dragOverTarget.time === gap.start ? (
+                    <div className="flex items-center gap-2 w-full text-[var(--taio-brand)] font-semibold text-xs">
+                      <div className="h-0.5 flex-1 bg-[var(--taio-brand)] rounded-full" />
+                      <span className="px-2 py-0.5 bg-[var(--taio-brand)] text-[var(--taio-on-brand)] font-mono rounded font-bold shadow-2xs">
+                        {gap.start}
+                      </span>
+                      <span className="text-[11px]">{t('journal:gap.dropHere', 'Thả vào khoảng trống')}</span>
+                      <div className="h-0.5 flex-1 bg-[var(--taio-brand)] rounded-full" />
+                    </div>
+                  ) : (
+                    <>
+                      <span className="font-semibold tabular-nums">{gap.start}</span>
+                      <IconHourglass color={c.muted} />
+                      <span className="group-hover:text-amber-800 transition-colors text-[13px]">
+                        {gap.isStandaloneSlot
+                          ? t('journal:gap.standaloneFree', {
+                              start: gap.start,
+                              end: gap.end,
+                              defaultValue: `Trống ${gap.start}–${gap.end}`,
+                            })
+                          : t('journal:gap.freeRange', {
+                              duration: fmtDuration(gap.mins),
+                              end: gap.end,
+                              defaultValue: `Bạn có ${fmtDuration(gap.mins)} trống đến ${gap.end}`,
+                            })}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Flex task suggestion inside inter-task gap */}
+              {sug && (() => {
+                const dur = durationForPlacement(sug, dailyCardItems);
+                const fits = dur <= gap.mins;
+                return (
+                  <div className="flex items-center gap-2 text-[13px] pl-10" style={{ color: c.ink }}>
+                    <IconSpark color={c.muted} />
+                    <span className="flex-1 min-w-0 truncate">
+                      {t('journal:gap.suggestPrefix', 'Gợi ý:')} {sug.text.replace(/#\d\b/, '').trim()} · {fits ? fmtDuration(dur) : `${fmtDuration(dur)} / ${fmtDuration(gap.mins)}`}
+                    </span>
+                    {fits ? (
+                      <button
+                        type="button"
+                        className="underline underline-offset-2 font-semibold text-[12px] cursor-pointer"
+                        onClick={() => moveItemToTime(sug.id, gap.start, { fitGap: true })}
+                      >
+                        {t('journal:gap.placeBtn', 'Xếp vào')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="underline underline-offset-2 font-semibold text-[12px] cursor-pointer"
+                        onClick={() => moveItemToTime(sug.id, gap.start, { fitGap: true, customDuration: gap.mins })}
+                      >
+                        {t('journal:gap.placeFitBtn', { mins: gap.mins, defaultValue: `Xếp ${gap.mins}p` })}
+                      </button>
+                    )}
+                    <button type="button" className="text-[12px] cursor-pointer" style={{ color: c.muted }} onClick={() => setSkipped(new Set([...skipped, sug.id]))}>
+                      {t('journal:gap.otherBtn', 'Khác')}
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* PRD v0.3.62 Part A2, A4, A5, A6: Template & Day-Close suggestions ONLY inside free gaps */}
+              {visibleTplSuggestions.map(tplSug => {
+                const isDayCloseSug = tplSug.kind === 'dayclose';
+                const hasCustomDayCloseTime = Boolean(dayCloseOverrides?.[day]?.time);
+                const sugKey = `${entry.key}-${tplSug.id}-${tplSug.freeStart}`;
+                return (
+                  <div
+                    key={sugKey}
+                    className="flex flex-wrap items-center gap-2 text-[12.5px] pl-10 py-0.5 opacity-80"
+                    style={{ color: c.muted }}
+                  >
+                    <Repeat className="w-3 h-3 text-slate-400 shrink-0" />
+                    <span className="tabular-nums text-[11.5px] font-medium shrink-0">
+                      {tplSug.freeStart}–{tplSug.freeEnd}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isDayCloseSug) {
+                          openCloseDayModalForDate(day);
+                        } else {
+                          handleAcceptTemplateSuggestion(tplSug);
+                        }
+                      }}
+                      className="text-left hover:underline truncate max-w-[220px] cursor-pointer font-normal"
+                      style={{ color: c.ink }}
+                    >
+                      {t('journal:gap.suggestPrefix', 'Gợi ý:')} {tplSug.title}
+                    </button>
+
+                    {isDayCloseSug ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openCloseDayModalForDate(day)}
+                          className="underline underline-offset-2 font-semibold text-[12px] cursor-pointer shrink-0"
+                          style={{ color: c.ink }}
+                        >
+                          {t('journal:dayClose.closeNowLink', 'Khép ngày')}
+                        </button>
+                        {editingDayCloseTimeGapKey === sugKey ? (
+                          <span className="inline-flex items-center gap-1.5">
+                            <input
+                              type="time"
+                              defaultValue={dayCloseOverrides?.[day]?.time || dayCloseConfig.time || '21:30'}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (!val) return;
+                                const dur = dayCloseOverrides?.[day]?.durationMins || dayCloseConfig.durationMins || 30;
+                                setDayCloseOverrides(prev => ({
+                                  ...prev,
+                                  [day]: {
+                                    ...(prev[day] || {}),
+                                    time: val,
+                                    endTime: toTime((toMins(val) + dur) % 1440),
+                                    durationMins: dur,
+                                  },
+                                }));
+                              }}
+                              onBlur={() => setEditingDayCloseTimeGapKey(null)}
+                              autoFocus
+                              className="px-1.5 py-0.5 rounded border border-slate-300 bg-white text-[11px] font-mono text-slate-800"
+                            />
+                            {hasCustomDayCloseTime && (
+                              <button
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => {
+                                  setDayCloseOverrides(prev => {
+                                    const next = { ...prev };
+                                    delete next[day];
+                                    return next;
+                                  });
+                                  setEditingDayCloseTimeGapKey(null);
+                                }}
+                                className="text-[11px] underline text-amber-700 cursor-pointer"
+                              >
+                                {t('journal:dayClose.resetDefaultTime', 'Về mặc định')}
+                              </button>
+                            )}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setEditingDayCloseTimeGapKey(sugKey)}
+                            className="text-[11.5px] hover:underline cursor-pointer shrink-0"
+                            style={{ color: c.muted }}
+                          >
+                            {t('journal:dayClose.changeTodayTime', 'Đổi giờ hôm nay')}
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleAcceptTemplateSuggestion(tplSug)}
+                        className="underline underline-offset-2 font-semibold text-[12px] cursor-pointer shrink-0"
+                        style={{ color: c.ink }}
+                      >
+                        {t('journal:template.addSuggestionBtn', 'Thêm')}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => dismissSuggestionForDay(tplSug.id)}
+                      className="text-[11px] hover:underline cursor-pointer shrink-0"
+                      style={{ color: c.muted }}
+                      title={t('journal:template.hideSuggestionToday', 'Ẩn gợi ý này hôm nay')}
+                    >
+                      {t('journal:template.hideSuggestionTodayShort', 'Ẩn hôm nay')}
+                    </button>
+                  </div>
+                );
+              })}
+
+              {hiddenCount > 0 && (
+                <div className="pl-10">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedSuggestionGaps(prev => ({ ...prev, [entry.key]: true }))}
+                    className="text-[11px] hover:underline cursor-pointer"
+                    style={{ color: c.muted }}
+                  >
+                    {t('journal:template.moreSuggestionsCount', {
+                      count: hiddenCount,
+                      defaultValue: `+${hiddenCount} gợi ý khác`,
+                    })}
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        const it = entry.item;
         // PRD v0.3.45 Part B2: Timed Scheduled Event row (No Play/Dừng button)
         if ((it as any).isScheduledEvent) {
           const occ = (it as any).occurrence as EventOccurrence;
@@ -1914,8 +2262,6 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
         }
 
         const gap = gapAfter.get(it.id);
-        const sug = gap ? suggestForGap(flex, taken, gap.mins, dailyCardItems) : undefined;
-        if (sug) taken.add(sug.id);
         const isNowRunning = it.start && it.end && toMins(it.start) <= nowMins && nowMins < toMins(it.end) && it.status !== 'done' && it.status !== 'left' && it.status !== 'dropped';
         const isParallel = Boolean(it.parallelOf || (it.extra as Record<string, unknown> | undefined)?.parallelOf);
         const isBeingDragged = draggedItemId === it.id;
@@ -2029,9 +2375,6 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
 
               <button title="Chạm để đánh dấu xong" onClick={() => handleToggleItem(it)}
                 className="font-semibold tabular-nums shrink-0 cursor-pointer" style={{ color: c.ink }}>{it.start}</button>
-              {it.isTemplateBlock && (
-                <Repeat className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-label={t('journal:template.fixedLabel', 'Khung cố định theo lịch mẫu')} />
-              )}
               {renderText(it)}
               {isNowRunning ? (
                 <>
@@ -2126,63 +2469,6 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                       </button>
                     </div>
                   )}
-                </div>
-              )}
-              
-              {/* Template quick actions */}
-              {it.isTemplateBlock && (
-                <div className="opacity-0 group-hover/row:opacity-100 flex items-center gap-1 text-[11px] shrink-0 transition-opacity">
-                  {/* PRD v0.3.35 E2 & E4.5: "Lùi khung này" for template/fixed block */}
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setPostponeTargetId(postponeTargetId === it.id ? null : it.id);
-                      }}
-                      className="hover:underline text-amber-600 font-semibold cursor-pointer"
-                      title="Lùi khung cố định này"
-                    >
-                      {language === 'vi' ? 'Lùi khung này' : 'Postpone'}
-                    </button>
-                    {postponeTargetId === it.id && (
-                      <div className="absolute z-40 right-0 top-5 bg-white border border-slate-200 shadow-xl rounded-xl p-1.5 min-w-[120px] text-xs space-y-1">
-                        <div className="text-[10px] text-slate-400 font-bold uppercase px-2 py-0.5">
-                          {language === 'vi' ? 'Lùi thêm:' : 'Postpone by:'}
-                        </div>
-                        {[15, 30, 45, 60].map(mins => (
-                          <button
-                            key={mins}
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handlePostponeTemplateBlock(it, mins);
-                              setPostponeTargetId(null);
-                            }}
-                            className="w-full text-left px-2 py-1 hover:bg-slate-100 rounded font-semibold text-slate-700"
-                          >
-                            +{mins}p
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <span>·</span>
-                  <button
-                    onClick={() => updateScheduleEntry(it.id, { status: 'dropped' }, { updateDailyCardItem, setBlocks, dailyCardItems })}
-                    className="hover:underline text-slate-400 hover:text-slate-600"
-                    title="Bỏ qua khung này hôm nay"
-                  >
-                    Bỏ qua
-                  </button>
-                  <span>·</span>
-                  <button
-                    onClick={() => setTemplateModalOpen(true)}
-                    className="hover:underline text-slate-400 hover:text-slate-600"
-                    title="Sửa lịch ngày mẫu"
-                  >
-                    Sửa mẫu
-                  </button>
                 </div>
               )}
               {renderRowActionsMenu(it, 'group-hover/row')}
@@ -2288,114 +2574,6 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                 className="mb-1"
               />
             )}
-            {gap && (
-              activeGapInput?.start === gap.start ? (
-                <div className="flex items-center gap-2 py-1 px-2 my-0.5 rounded-lg bg-amber-50/90 border border-amber-300 shadow-2xs">
-                  <span className="font-semibold text-xs font-mono text-amber-900 shrink-0">{gap.start}</span>
-                  <input
-                    type="text"
-                    autoFocus
-                    enterKeyHint="done"
-                    value={activeGapInput.text}
-                    onChange={(e) => setActiveGapInput({ ...activeGapInput, text: e.target.value })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleCommitGapInput(gap);
-                      } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setActiveGapInput(null);
-                      }
-                    }}
-                    onBlur={() => {
-                      if (activeGapInput?.text.trim()) {
-                        handleCommitGapInput(gap);
-                      } else {
-                        setActiveGapInput(null);
-                      }
-                    }}
-                    placeholder={language === 'vi' ? 'Làm gì trong lúc này?' : 'What to do during this time?'}
-                    className="flex-1 bg-transparent border-none outline-none text-sm text-slate-800 placeholder-amber-700/50"
-                  />
-                  <span className="text-[11px] text-amber-700/70 font-mono shrink-0">
-                    tối đa {gap.mins}p
-                  </span>
-                </div>
-              ) : (
-                <div
-                  onClick={() => setActiveGapInput({ start: gap.start, text: '' })}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    if (dragOverTarget?.time !== gap.start) {
-                      setDragOverTarget({ type: 'gap', time: gap.start });
-                    }
-                  }}
-                  onDragLeave={() => {
-                    if (dragOverTarget?.time === gap.start) setDragOverTarget(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    handlePerformDrop(gap.start, { fitGap: true });
-                  }}
-                  className={`group flex items-center gap-2 text-sm py-1 px-1.5 rounded-lg transition-all cursor-pointer hover:bg-amber-50/60 ${
-                    dragOverTarget?.type === 'gap' && dragOverTarget.time === gap.start
-                      ? 'bg-amber-100/70 border-2 border-dashed border-[var(--taio-brand)]'
-                      : ''
-                  }`}
-                  style={{ color: c.muted }}
-                  title={language === 'vi' ? 'Bấm để gõ nhanh việc vào khung giờ này' : 'Click to quickly add task into this gap'}
-                >
-                  {dragOverTarget?.type === 'gap' && dragOverTarget.time === gap.start ? (
-                    <div className="flex items-center gap-2 w-full text-[var(--taio-brand)] font-semibold text-xs">
-                      <div className="h-0.5 flex-1 bg-[var(--taio-brand)] rounded-full" />
-                      <span className="px-2 py-0.5 bg-[var(--taio-brand)] text-[var(--taio-on-brand)] font-mono rounded font-bold shadow-2xs">
-                        {gap.start}
-                      </span>
-                      <span className="text-[11px]">{language === 'vi' ? 'Thả vào khoảng trống' : 'Drop into gap'}</span>
-                      <div className="h-0.5 flex-1 bg-[var(--taio-brand)] rounded-full" />
-                    </div>
-                  ) : (
-                    <>
-                      <span className="font-semibold tabular-nums">{gap.start}</span>
-                      <IconHourglass color={c.muted} />
-                      <span className="group-hover:text-amber-800 transition-colors">
-                        Bạn có {fmtDuration(gap.mins)} trống đến {gap.end}
-                      </span>
-                    </>
-                  )}
-                </div>
-              )
-            )}
-            {gap && sug && (() => {
-              const dur = durationForPlacement(sug, dailyCardItems);
-              const fits = dur <= gap.mins;
-              return (
-                <div className="flex items-center gap-2 text-[13.5px] pl-12" style={{ color: c.ink }}>
-                  <IconSpark color={c.muted} />
-                  <span className="flex-1 min-w-0">
-                    Gợi ý: {sug.text.replace(/#\d\b/, '').trim()} · {fits ? fmtDuration(dur) : `cần ${fmtDuration(dur)}, trống ${fmtDuration(gap.mins)}`}
-                  </span>
-                  {fits ? (
-                    <button
-                      className="underline underline-offset-2 font-semibold text-[12.5px]"
-                      onClick={() => moveItemToTime(sug.id, gap.start, { fitGap: true })}
-                    >
-                      Xếp vào
-                    </button>
-                  ) : (
-                    <button
-                      className="underline underline-offset-2 font-semibold text-[12.5px]"
-                      onClick={() => moveItemToTime(sug.id, gap.start, { fitGap: true, customDuration: gap.mins })}
-                    >
-                      Xếp {gap.mins}p
-                    </button>
-                  )}
-                  <button className="text-[12.5px]" style={{ color: c.muted }} onClick={() => setSkipped(new Set([...skipped, sug.id]))}>
-                    Khác
-                  </button>
-                </div>
-              );
-            })()}
           </React.Fragment>
         );
       })}

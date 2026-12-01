@@ -96,6 +96,11 @@
     "purgeLegacyMockBtn": "Purge all & record tombstones",
     "defaultDurationTitle": "Default duration for unestimated tasks",
     "defaultDurationDesc": "Used when a timed task has a start time without an end time or explicit duration.",
-    "minutesUnit": "min"
+    "minutesUnit": "min",
+    "dayCloseShortcutTitle": "Evening Day Wrap-Up",
+    "dayCloseOverrideInfo": "Today: {{todayTime}} · Default: {{defaultTime}}",
+    "dayCloseDefaultDesc": "Daily default reminder time: {{defaultTime}}",
+    "dayCloseDefaultTimeLabel": "Default time:",
+    "dayCloseResetDefaultBtn": "Reset to default"
   }
 }

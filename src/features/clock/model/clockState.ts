@@ -3,6 +3,7 @@ import type { TimeBlock, DailyCardItem } from '../../../types/index.ts';
 import type { DayTemplateSlot } from '../../data-transfer/index.ts';
 import { timeToMinutes, computeBlockStatus, getDeviceCalendarDate } from '../../../core/clock/index.ts';
 import { resolveActiveTask } from './resolveActiveTask.ts';
+import { findCurrentTemplateSuggestion, type TemplateSuggestionItem } from '../../tasks/model/templateSuggestions.ts';
 
 export type ClockMode = 'task' | 'gap' | 'template_or_current';
 
@@ -16,6 +17,7 @@ export interface ClockStateResult {
   isCountDown: boolean;
   isTemplateSuggestion?: boolean;
   suggestedTemplateBlock?: TimeBlock;
+  suggestedTemplateItem?: TemplateSuggestionItem;
   runningTasks?: TimeBlock[];
   parallelTasks?: TimeBlock[];
   runningCount?: number;
@@ -30,7 +32,8 @@ export interface ClockStateResult {
 /**
  * Pure function to calculate clock state from scheduleBlocks and dayTemplate.
  * Delegates active task selection exclusively to `resolveActiveTask`.
- * Untouched template blocks (Rule 4) are surfaced as a gentle suggestion without claiming "In progress".
+ * Untouched template blocks (v0.3.62 A-8) NEVER become running tasks; when idle inside a free frame,
+ * surfaces `suggestedTemplateItem` cleanly under the idle state.
  */
 export function clockState(
   scheduleBlocks: TimeBlock[] = [],
@@ -38,7 +41,8 @@ export function clockState(
   now: Date = new Date(),
   lang: 'vi' | 'en' | string = 'vi',
   focusTaskId?: string | null,
-  dailyCardItems: DailyCardItem[] = []
+  dailyCardItems: DailyCardItem[] = [],
+  templateBlocks: TimeBlock[] = []
 ): ClockStateResult {
   const year = now.getFullYear();
   const month = now.getMonth();
@@ -60,10 +64,19 @@ export function clockState(
     return d.getTime();
   };
 
-  // 1. Single source of truth for active task resolution
+  // 1. Single source of truth for active task resolution (real user tasks ONLY)
   const resolution = resolveActiveTask(scheduleBlocks, focusTaskId, now, dailyCardItems);
-  const inProgressBlock = !resolution.isTemplateSuggestion ? resolution.activeTask : undefined;
-  const suggestedTemplateBlock = resolution.isTemplateSuggestion ? resolution.activeTask : undefined;
+  const inProgressBlock = resolution.activeTask;
+  const todayCards = (dailyCardItems || []).filter(i => i.date === todayStr);
+  const suggestedTemplateItem = !inProgressBlock
+    ? findCurrentTemplateSuggestion({
+        date: todayStr,
+        realItems: todayCards,
+        templateBlocks,
+        currentNowMins: nowMins,
+      })
+    : undefined;
+  const suggestedTemplateBlock = suggestedTemplateItem?.templateBlock;
 
   // 2. Next planned task (prefer real tasks over templates if starting at same time)
   const nextPlannedBlock = (scheduleBlocks || [])
@@ -171,8 +184,8 @@ export function clockState(
     return {
       mode: 'gap',
       title: lang === 'en' ? 'Free' : 'Trống',
-      subtitle: suggestedTemplateBlock
-        ? (lang === 'en' ? `Suggested routine: ${suggestedTemplateBlock.title}` : `Gợi ý khung cố định: ${suggestedTemplateBlock.title}`)
+      subtitle: suggestedTemplateItem
+        ? (lang === 'en' ? `Suggested: ${suggestedTemplateItem.title}` : `Gợi ý: ${suggestedTemplateItem.title}`)
         : (lang === 'en'
           ? `${timeFormatted} until: ${nextPlannedBlock.title}`
           : `${timeFormatted} nữa tới: ${nextPlannedBlock.title}`),
@@ -180,8 +193,9 @@ export function clockState(
       endsAt,
       remainingSeconds,
       isCountDown: true,
-      isTemplateSuggestion: Boolean(suggestedTemplateBlock),
+      isTemplateSuggestion: Boolean(suggestedTemplateItem),
       suggestedTemplateBlock,
+      suggestedTemplateItem,
       runningTasks: resolution.runningTasks,
       parallelTasks: resolution.parallelTasks,
       runningCount: resolution.runningCount,
@@ -222,8 +236,8 @@ export function clockState(
     return {
       mode: 'template_or_current',
       title: curTimeStr,
-      subtitle: suggestedTemplateBlock
-        ? (lang === 'en' ? `Suggested routine: ${suggestedTemplateBlock.title}` : `Gợi ý khung cố định: ${suggestedTemplateBlock.title}`)
+      subtitle: suggestedTemplateItem
+        ? (lang === 'en' ? `Suggested: ${suggestedTemplateItem.title}` : `Gợi ý: ${suggestedTemplateItem.title}`)
         : (lang === 'en'
           ? `${timeFormatted} until ${nextTemplateSlot.title}`
           : `${timeFormatted} nữa tới ${nextTemplateSlot.title}`),
@@ -231,8 +245,9 @@ export function clockState(
       endsAt,
       remainingSeconds,
       isCountDown: true,
-      isTemplateSuggestion: Boolean(suggestedTemplateBlock),
+      isTemplateSuggestion: Boolean(suggestedTemplateItem),
       suggestedTemplateBlock,
+      suggestedTemplateItem,
       runningTasks: resolution.runningTasks,
       parallelTasks: resolution.parallelTasks,
       runningCount: resolution.runningCount,
@@ -242,12 +257,16 @@ export function clockState(
   return {
     mode: 'template_or_current',
     title: curTimeStr,
-    subtitle: lang === 'en' ? 'No remaining tasks today' : 'Hôm nay không còn việc',
+    subtitle: suggestedTemplateItem
+      ? (lang === 'en' ? `Suggested: ${suggestedTemplateItem.title}` : `Gợi ý: ${suggestedTemplateItem.title}`)
+      : (lang === 'en' ? 'No remaining tasks today' : 'Hôm nay không còn việc'),
     startedAt: findGapStartMs(),
     endsAt: helperToTimestamp('23:59', false),
     remainingSeconds: 0,
     isCountDown: false,
-    isTemplateSuggestion: false,
+    isTemplateSuggestion: Boolean(suggestedTemplateItem),
+    suggestedTemplateBlock,
+    suggestedTemplateItem,
     runningTasks: resolution.runningTasks,
     parallelTasks: resolution.parallelTasks,
     runningCount: resolution.runningCount,

@@ -129,27 +129,16 @@ export function resolveActiveTask(
     }
   }
 
-  // Rule 4: Background template/ritual block in frame (returned ONLY as suggestion)
-  if (!activeTask) {
-    const inFrameTemplates = (scheduleBlocks || []).filter(b => {
-      if (!b.isTemplateBlock && b.blockKind !== 'ritual') return false;
-      if (b.dailyOverrides?.[todayStr]?.replacedBy) return false;
-      if (b.status === 'done' || b.status === 'dropped' || b.status === 'partly_done') return false;
-      return computeBlockStatus(b, nowMins, todayStr) === 'in_progress';
-    });
-    if (inFrameTemplates.length > 0) {
-      activeTask = inFrameTemplates[0];
-      isTemplateSuggestion = true;
-    }
-  }
+  // Rule 4 removed (PRD v0.3.62 Part A8): Untouched template blocks are NEVER returned by resolveActiveTask.
+  // Idle clock displays gap suggestions separately via templateSuggestions.ts.
 
-  const parallelTasks = activeTask && !isTemplateSuggestion
+  const parallelTasks = activeTask
     ? runningTasks.filter(t => t.id !== activeTask!.id)
     : [];
 
   return {
     activeTask,
-    isTemplateSuggestion,
+    isTemplateSuggestion: false,
     runningTasks,
     parallelTasks,
     runningCount: runningTasks.length,

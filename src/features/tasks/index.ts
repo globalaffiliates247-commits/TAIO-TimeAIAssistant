@@ -9,3 +9,4 @@ export * from './model/templateDetach';
 export * from './model/startTaskDecision';
 export * from './model/autoElapsed';
 export * from './model/dedupTasks';
+export * from './model/templateSuggestions';

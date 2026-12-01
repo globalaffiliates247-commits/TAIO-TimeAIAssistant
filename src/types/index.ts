@@ -113,7 +113,7 @@ export interface TimeBlock {
   loudAlarm?: boolean; // PRD v0.3.37 Part A: Ưu tiên báo thức toàn màn hình (Nhắc to)
   seeded?: boolean;
   dailyStatus?: Record<string, { status: BlockStatus; outcome?: string; updatedAt?: number }>;
-  dailyOverrides?: Record<string, { startTime?: string; endTime?: string; status?: BlockStatus; outcome?: string; replacedBy?: string; snoozes?: Array<{ from: string; to: string; at: number }> }>;
+  dailyOverrides?: Record<string, { startTime?: string; endTime?: string; status?: BlockStatus; outcome?: string; completedAt?: number; replacedBy?: string; snoozes?: Array<{ from: string; to: string; at: number }> }>;
   // B16 Priority Matrix
   quadrant?: 1 | 2 | 3 | 4;
   isImportant?: boolean;
@@ -481,7 +481,7 @@ export interface DailyCardItem {
   loudAlarm?: boolean; // PRD v0.3.37 Part A: Ưu tiên báo thức toàn màn hình (Nhắc to)
   seeded?: boolean;
   dailyStatus?: Record<string, { status: BlockStatus; outcome?: string; updatedAt?: number }>;
-  dailyOverrides?: Record<string, { startTime?: string; endTime?: string; status?: BlockStatus; outcome?: string; replacedBy?: string; snoozes?: Array<{ from: string; to: string; at: number }> }>;
+  dailyOverrides?: Record<string, { startTime?: string; endTime?: string; status?: BlockStatus; outcome?: string; completedAt?: number; replacedBy?: string; snoozes?: Array<{ from: string; to: string; at: number }> }>;
   updatedAt?: string | number;
   extra?: Record<string, unknown>;
 }
