@@ -8,7 +8,9 @@ import { GoalFolders, WorkAreaType } from '../features/goals/folders';
 import { getAreaLabel, getAreaQuestion } from '../features/goals';
 import { OverviewScreen } from '../features/overview';
 import { QuoteCard } from '../features/goals/quotes/QuoteCard';
-import { Plus, Target, Sparkles, X } from 'lucide-react';
+import { WorkGroupSetupPanel } from '../features/workgroups/ui/WorkGroupSetupPanel';
+import { suggestGroupIdFromWorkArea } from '../features/workgroups';
+import { Plus, Target, Sparkles, X, Layers } from 'lucide-react';
 import { useT } from '@/i18n/useT';
 
 const PROGRESS_TYPE_OPTIONS: { id: GoalProgressType; label: string; desc: string }[] = [
@@ -32,6 +34,7 @@ const PROGRESS_TYPE_OPTIONS: { id: GoalProgressType; label: string; desc: string
 export const GoalsTab: React.FC = () => {
   const {
     goals,
+    workGroups,
     scheduleBlocks,
     addGoalWithBackplanning,
     openDrilldown,
@@ -43,6 +46,7 @@ export const GoalsTab: React.FC = () => {
     customAreaNames,
   } = useApp();
   const { t } = useT();
+  const [goalsSubView, setGoalsSubView] = useState<'folders' | 'workgroups'>('folders');
 
   const isCool = palette === 'cool' || palette === 'bright-blue' || palette === 'calm-blue';
 
@@ -115,6 +119,7 @@ export const GoalsTab: React.FC = () => {
       dailyBudgetMins: Number(dailyBudgetMins),
       deadline: deadlineStr,
       workArea: selectedWorkArea,
+      groupId: suggestGroupIdFromWorkArea(selectedWorkArea, workGroups),
       progressType,
       keyResultCurrent: 0,
       keyResultTarget: Number(keyResultTarget) || 50,
@@ -185,19 +190,49 @@ export const GoalsTab: React.FC = () => {
         <QuoteCard className="w-full" />
       </div>
 
-      {/* PRD v0.3.38 Part B3.3: Toàn cảnh là phần đầu của tab Mục tiêu */}
-      <OverviewScreen />
+      {/* Sub-view Switch: Goal Folders vs Work Groups Setup (PRD v0.3.63 B4.1) */}
+      <div className="inline-flex p-1 rounded-2xl bg-slate-100 border border-slate-200/80 text-xs font-semibold gap-1">
+        <button
+          type="button"
+          onClick={() => setGoalsSubView('folders')}
+          className={`px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer ${
+            goalsSubView === 'folders' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Target className="w-3.5 h-3.5" />
+          <span>{t('goals:workgroups.goalsFolderTabLabel', 'Mục tiêu')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setGoalsSubView('workgroups')}
+          className={`px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer ${
+            goalsSubView === 'workgroups' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          <span>{t('goals:workgroups.tabLabel', 'Nhóm việc')}</span>
+        </button>
+      </div>
 
-      {/* Main Dossier Folders Component */}
-      <GoalFolders
-        goals={goals}
-        scheduleBlocks={scheduleBlocks}
-        orientation={orientation}
-        activeArea={activeArea}
-        onActiveAreaChange={setActiveArea}
-        onOpenCreateGoal={handleOpenCreateGoal}
-        onOpenDedicatedGoalPage={handleOpenDedicatedGoalPage}
-      />
+      {goalsSubView === 'workgroups' ? (
+        <WorkGroupSetupPanel />
+      ) : (
+        <>
+          {/* PRD v0.3.38 Part B3.3: Toàn cảnh là phần đầu của tab Mục tiêu */}
+          <OverviewScreen />
+
+          {/* Main Dossier Folders Component */}
+          <GoalFolders
+            goals={goals}
+            scheduleBlocks={scheduleBlocks}
+            orientation={orientation}
+            activeArea={activeArea}
+            onActiveAreaChange={setActiveArea}
+            onOpenCreateGoal={handleOpenCreateGoal}
+            onOpenDedicatedGoalPage={handleOpenDedicatedGoalPage}
+          />
+        </>
+      )}
 
       {/* Goal Creation Modal */}
       {showAddModal && (

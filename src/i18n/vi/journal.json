@@ -221,5 +221,16 @@
   "updated": "Đã cập nhật",
   "runningTag": "đang làm",
   "stopTaskTitle": "Dừng / Kết thúc việc này",
-  "startTaskTitle": "Bắt đầu việc này ngay"
+  "startTaskTitle": "Bắt đầu việc này ngay",
+  "listToTodayToast": "Đã đưa \"{{title}}\" vào hôm nay",
+  "movedToIdeaListToast": "Đã đưa \"{{title}}\" về danh sách ý tưởng",
+  "groupDotTooltip": "Nhóm: {{name}} · Chạm để đổi",
+  "groupSuggestedTooltip": "Gợi ý nhóm: {{name}} · Chạm để xác nhận hoặc đổi",
+  "chooseWorkGroup": "Chọn nhóm việc",
+  "workGroupAssignedToast": "Đã gắn nhóm \"{{name}}\"",
+  "swipePriorityGroupToggle": "Ưu tiên nhóm đang thiếu giờ",
+  "swipeHighCarryFilter": "Dời ≥ 10 lần ({{count}})",
+  "swipeDoThisWeekBtn": "Làm tuần này",
+  "swipeMoveToIdeasBtn": "Về danh sách ý tưởng",
+  "swipeDropBtn": "Bỏ"
 }

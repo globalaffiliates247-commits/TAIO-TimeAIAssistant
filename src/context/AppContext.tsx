@@ -65,9 +65,20 @@ import {
   applyTemplateReplacementToBlocks,
   evaluateElapsedTasks,
   findRecentDuplicateCard,
+  normalizeTaskTextForDedup,
   buildMergedDuplicatePatch,
   computeTemplateSuggestionsForDate,
 } from '../features/tasks';
+import {
+  createWorkGroupsFromPreset,
+  getRecommendedPresetForProfile,
+  buildBudgetSnapshot,
+  updateGroupTargetPercent,
+  getCalendarWeekRange,
+  suggestWorkGroup,
+  DEFAULT_WEEKLY_BUDGET_HOURS,
+  type WorkGroupPresetId,
+} from '../features/workgroups';
 import {
   getDefaultTaskDurationMins,
   setDefaultTaskDurationMins as persistDefaultTaskDurationMins,
@@ -175,7 +186,9 @@ import {
   PassiveTimeSuggestion,
   SavedPlace,
   AppNotificationItem,
-  BlockStatus
+  BlockStatus,
+  WorkGroup,
+  WorkGroupBudgetSnapshot
 } from '../types';
 import { 
   PROFILES, 
@@ -284,6 +297,7 @@ interface AppContextType {
   setSelectedCardDate: (d: string) => void;
   addDailyCardItem: (item: { 
     text: string; 
+    groupId?: string;
     goalId?: string; 
     goalName?: string;
     milestoneId?: string;
@@ -367,6 +381,23 @@ interface AppContextType {
   toggleListItemCheck: (itemId: string) => void;
   updateListItem: (itemId: string, patch: Partial<ListItem>) => void;
   archiveListItem: (itemId: string) => void;
+  sendListItemToToday: (itemId: string) => string | null;
+
+  // PRD v0.3.63 Part B: WorkGroups & Weekly Time Budgets
+  workGroups: WorkGroup[];
+  setWorkGroups: React.Dispatch<React.SetStateAction<WorkGroup[]>>;
+  weeklyBudgetHours: number;
+  setWeeklyBudgetHours: (hours: number) => void;
+  workGroupBudgetHistory: WorkGroupBudgetSnapshot[];
+  updateWorkGroupPercent: (groupId: string, percent: number) => void;
+  updateWorkGroupMeta: (groupId: string, patch: Partial<WorkGroup>) => void;
+  applyWorkGroupPreset: (presetId: WorkGroupPresetId) => void;
+  addCustomWorkGroup: (name: string, color: string, icon?: string) => string;
+  archiveWorkGroup: (groupId: string) => void;
+  recordWorkGroupBudgetSnapshot: (groupsOverride?: WorkGroup[], hoursOverride?: number) => void;
+  swipePriorityGroupId: string | null;
+  setSwipePriorityGroupId: (gid: string | null) => void;
+  moveDailyCardItemToIdeaList: (itemId: string) => void;
 
   // v0.3.4 B27: Profile, Personalization and Community links
   userProfileDetail: UserProfileDetail;
@@ -1168,6 +1199,101 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isSwipeModalOpen, setIsSwipeModalOpen] = useState<boolean>(false);
   const [isNativePlatform, setIsNativePlatform] = useState<boolean>(() => detectRuntimeCapabilities().isNative);
   const [nativePlatformName, setNativePlatformName] = useState<'ios' | 'android' | 'web'>(() => detectRuntimeCapabilities().platform);
+  const listItemsRef = useRef(listItems);
+  listItemsRef.current = listItems;
+
+  // PRD v0.3.63 Part B: WorkGroups & Weekly Time Budgets (chỉ nối dây, quy tắc nằm trong features/workgroups)
+  const [workGroups, setWorkGroups] = useState<WorkGroup[]>(() =>
+    createWorkGroupsFromPreset(getRecommendedPresetForProfile(profile?.type))
+  );
+  const workGroupsRef = useRef(workGroups);
+  workGroupsRef.current = workGroups;
+  const [weeklyBudgetHours, setWeeklyBudgetHoursState] = useState<number>(DEFAULT_WEEKLY_BUDGET_HOURS);
+  const [workGroupBudgetHistory, setWorkGroupBudgetHistory] = useState<WorkGroupBudgetSnapshot[]>([]);
+  const [swipePriorityGroupId, setSwipePriorityGroupId] = useState<string | null>(null);
+
+  const recordWorkGroupBudgetSnapshot = useCallback((groupsOverride?: WorkGroup[], hoursOverride?: number) => {
+    const targetGroups = groupsOverride || workGroupsRef.current;
+    const targetHours = hoursOverride ?? weeklyBudgetHours;
+    const weekStart = getCalendarWeekRange(getDeviceCalendarDate()).startDate;
+    const snap = buildBudgetSnapshot(targetGroups, targetHours, weekStart, Date.now());
+    setWorkGroupBudgetHistory(prev => {
+      const idx = prev.findIndex(s => s.effectiveFrom === weekStart);
+      const next = idx >= 0
+        ? prev.map((s, i) => (i === idx ? snap : s))
+        : [...prev, snap].sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+      saveDurableState('workGroupBudgetHistory', next, Date.now());
+      return next;
+    });
+  }, [weeklyBudgetHours]);
+
+  const setWeeklyBudgetHours = useCallback((hours: number) => {
+    const clamped = Math.max(1, Math.min(168, Number(hours) || DEFAULT_WEEKLY_BUDGET_HOURS));
+    setWeeklyBudgetHoursState(clamped);
+    saveDurableState('weeklyBudgetHours', clamped, Date.now());
+    recordWorkGroupBudgetSnapshot(workGroupsRef.current, clamped);
+  }, [recordWorkGroupBudgetSnapshot]);
+
+  const updateWorkGroupPercent = useCallback((groupId: string, percent: number) => {
+    const nowTs = Date.now();
+    const res = updateGroupTargetPercent(workGroupsRef.current, groupId, percent, nowTs);
+    workGroupsRef.current = res.groups;
+    setWorkGroups(res.groups);
+    saveDurableState('workGroups', res.groups, nowTs);
+    recordWorkGroupBudgetSnapshot(res.groups, weeklyBudgetHours);
+  }, [recordWorkGroupBudgetSnapshot, weeklyBudgetHours]);
+
+  const updateWorkGroupMeta = useCallback((groupId: string, patch: Partial<WorkGroup>) => {
+    const nowTs = Date.now();
+    setWorkGroups(prev => {
+      const next = prev.map(g => (g.id === groupId ? { ...g, ...patch, updatedAt: nowTs } : g));
+      saveDurableState('workGroups', next, nowTs);
+      return next;
+    });
+  }, []);
+
+  const applyWorkGroupPreset = useCallback((presetId: WorkGroupPresetId) => {
+    const nowTs = Date.now();
+    const next = createWorkGroupsFromPreset(presetId, nowTs);
+    workGroupsRef.current = next;
+    setWorkGroups(next);
+    saveDurableState('workGroups', next, nowTs);
+    recordWorkGroupBudgetSnapshot(next, weeklyBudgetHours);
+  }, [recordWorkGroupBudgetSnapshot, weeklyBudgetHours]);
+
+  const addCustomWorkGroup = useCallback((name: string, color: string, icon: string = 'Layers'): string => {
+    const nowTs = Date.now();
+    const newId = `wg-${nowTs}-${Math.random().toString(36).slice(2, 5)}`;
+    const newGroup: WorkGroup = {
+      id: newId,
+      name: name.trim(),
+      color: color || '#2563EB',
+      icon,
+      order: workGroupsRef.current.length + 1,
+      targetPercent: 0,
+      updatedAt: nowTs,
+    };
+    const next = [...workGroupsRef.current, newGroup];
+    workGroupsRef.current = next;
+    setWorkGroups(next);
+    saveDurableState('workGroups', next, nowTs);
+    recordWorkGroupBudgetSnapshot(next, weeklyBudgetHours);
+    return newId;
+  }, [recordWorkGroupBudgetSnapshot, weeklyBudgetHours]);
+
+  const archiveWorkGroup = useCallback((groupId: string) => {
+    const nowTs = Date.now();
+    const next = workGroupsRef.current.map(g => (g.id === groupId ? { ...g, archived: true, targetPercent: 0, updatedAt: nowTs } : g));
+    workGroupsRef.current = next;
+    setWorkGroups(next);
+    saveDurableState('workGroups', next, nowTs);
+    recordWorkGroupBudgetSnapshot(next, weeklyBudgetHours);
+  }, [recordWorkGroupBudgetSnapshot, weeklyBudgetHours]);
+
+  const recentAddCacheRef = useRef<Map<string, { id: string; at: number }>>(new Map());
+  const recentSwipeActionRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+  const recentSendListRef = useRef<{ id: string; at: number }>({ id: '', at: 0 });
+
   const isHydratedRef = useRef<boolean>(false);
   const [isHydrated, setIsHydrated] = useState<boolean>(false);
   const [systemDarkTick, setSystemDarkTick] = useState<number>(0);
@@ -1201,6 +1327,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       customEndTime?: string;
     }
   ) => {
+    const nowSwipe = Date.now();
+    const swipeKey = `${cardId}:${action}`;
+    if (recentSwipeActionRef.current.key === swipeKey && nowSwipe - recentSwipeActionRef.current.at < 500) {
+      return;
+    }
+    recentSwipeActionRef.current = { key: swipeKey, at: nowSwipe };
+
     const card = backlogCards.find(c => c.id === cardId);
     if (!card) return;
 
@@ -1249,11 +1382,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // 2. Also add to today's daily card
       addDailyCardItem({
         text: card.text,
+        groupId: card.groupId,
         goalId: targetGoalId || undefined,
         origin: 'planned',
         start: startTime,
         end: endTime,
       });
+
+      // 2b. If this card originated from an Idea list item, mark it used
+      if (card.type === 'idea' && card.sourceId) {
+        const usedDay = getDeviceCalendarDate();
+        setListItems(prev => prev.map(li => (li.id === card.sourceId ? { ...li, ideaState: 'used', usedIn: usedDay, updatedAt: new Date().toISOString() } : li)));
+      }
 
       // 3. B28 v0.3.16 Point 1: If the goal has projects (B26), update/link in project list
       if (targetGoalId) {
@@ -1678,6 +1818,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addDailyCardItem = useCallback((item: {
     text: string;
+    groupId?: string;
     goalId?: string;
     goalName?: string;
     milestoneId?: string;
@@ -1698,6 +1839,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }): string => {
     const targetDate = item.date || selectedCardDate;
     const nowTs = Date.now();
+    const dedupKey = `${normalizeTaskTextForDedup(item.text)}|${targetDate}|${item.start || ''}`;
+
+    // PRD v0.3.63 Part C: Prevent rapid double trigger / same-millisecond StrictMode duplication (< 500ms)
+    const cached = recentAddCacheRef.current.get(dedupKey);
+    if (cached && nowTs - cached.at < 500) {
+      return cached.id;
+    }
 
     // PRD v0.3.61 Part C4: Guard against accidental duplicate creation within 60s
     if (!item.allowDuplicate) {
@@ -1720,6 +1868,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: `dc-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
       text: item.text,
       date: targetDate,
+      groupId: item.groupId,
       goalId: item.goalId,
       goalName: item.goalName || goal?.name,
       milestoneId: item.milestoneId,
@@ -1740,7 +1889,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       extra: item.extra,
       updatedAt: nowTs,
     };
+    recentAddCacheRef.current.set(dedupKey, { id: newItem.id, at: nowTs });
+    if (recentAddCacheRef.current.size > 50) {
+      const oldestKey = recentAddCacheRef.current.keys().next().value;
+      if (oldestKey) recentAddCacheRef.current.delete(oldestKey);
+    }
+    dailyCardItemsRef.current = [newItem, ...dailyCardItemsRef.current];
     setDailyCardItems(prev => {
+      if (prev.some(x => x.id === newItem.id)) return prev;
       const next = [newItem, ...prev];
       saveDurableState('dailyCardItems', next, nowTs);
       return next;
@@ -1750,6 +1906,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return newItem.id;
   }, [goals, selectedCardDate, isNativePlatform, nativePlatformName, setFocusTaskId]);
+
+  // PRD v0.3.63 Part C: Single idempotent list-item -> today transfer (500ms debounce + no setState side-effects)
+  const sendListItemToToday = useCallback((itemId: string): string | null => {
+    const nowTs = Date.now();
+    const lastSent = recentSendListRef.current;
+    if (lastSent.id === itemId && nowTs - lastSent.at < 500) {
+      return null;
+    }
+    const li = listItemsRef.current.find(i => i.id === itemId && !i.archived);
+    if (!li) return null;
+    recentSendListRef.current = { id: itemId, at: nowTs };
+
+    const todayStr = getDeviceCalendarDate();
+    const suggested = !li.goalId
+      ? suggestWorkGroup({
+          text: li.text,
+          groups: workGroupsRef.current,
+          historyItems: dailyCardItemsRef.current,
+          goals,
+        })
+      : null;
+
+    const createdId = addDailyCardItem({
+      text: li.text,
+      date: todayStr,
+      goalId: li.goalId,
+      goalName: li.goalName,
+      groupId: li.goalId ? undefined : (suggested?.groupId || undefined),
+      origin: 'planned',
+    });
+
+    const isoNow = new Date(nowTs).toISOString();
+    setListItems(prev => prev.map(i => (
+      i.id === itemId
+        ? { ...i, ideaState: i.ideaState !== undefined ? 'used' : i.ideaState, usedIn: todayStr, updatedAt: isoNow }
+        : i
+    )));
+    showToast(i18n.t('journal:listToTodayToast', { title: li.text, defaultValue: `Đã đưa "${li.text}" vào hôm nay` }));
+    return createdId;
+  }, [addDailyCardItem, goals]);
+
+  // PRD v0.3.63 Part B4.4: Move chronic carry-over item (>=10 carries) to Idea list
+  const moveDailyCardItemToIdeaList = useCallback((itemId: string) => {
+    const card = dailyCardItemsRef.current.find(c => c.id === itemId);
+    if (!card) return;
+    const nowTs = Date.now();
+    const nowIso = new Date(nowTs).toISOString();
+    let targetIdeaList = lists.find(l => l.type === 'idea' && !l.archived);
+    let targetListId = targetIdeaList?.id;
+    if (!targetListId) {
+      targetListId = `lst-ideas-${nowTs}`;
+      const newList: AppList = {
+        id: targetListId,
+        name: 'Ý tưởng TAIO.CLUB',
+        type: 'idea',
+        tag: '#ytuong',
+        pinned: true,
+        archived: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setLists(prev => [newList, ...prev]);
+    }
+    const newIdeaItem: ListItem = {
+      id: `li-idea-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
+      listId: targetListId,
+      text: card.text,
+      note: card.note,
+      order: 1,
+      archived: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      source: 'typed',
+      ideaState: 'new',
+      goalId: card.goalId,
+      goalName: card.goalName,
+    };
+    setListItems(prev => [newIdeaItem, ...prev]);
+    setDailyCardItems(prev => {
+      const next = prev.map(it =>
+        it.id === itemId ? { ...it, status: 'dropped' as const, dropReason: 'Đưa về danh sách ý tưởng', updatedAt: nowTs } : it
+      );
+      saveDurableState('dailyCardItems', next, nowTs);
+      return next;
+    });
+    showToast(i18n.t('journal:movedToIdeaListToast', { title: card.text, defaultValue: `Đã đưa "${card.text}" về danh sách ý tưởng` }));
+  }, [lists]);
 
   const updateDailyCardItem = useCallback((id: string, patch: Partial<DailyCardItem>): boolean => {
     const exists = dailyCardItemsRef.current.some(it => it.id === id);
@@ -3711,6 +3954,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         savedFocusTaskId,
         savedDefaultTaskDurationMins,
         savedPendingDayCloseReminders,
+        savedWorkGroups,
+        savedWeeklyBudgetHours,
+        savedBudgetHistory,
       ] = await Promise.all([
         loadDurableState<TimeBlock[]>('blocks'),
         loadDurableState<DailyCardItem[]>('dailyCardItems'),
@@ -3733,6 +3979,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loadDurableState<string | null>('focusTaskId'),
         loadDurableState<number>('defaultTaskDurationMins'),
         loadDurableState<Record<string, { at: string; date: string; updatedAt: number }>>('pendingDayCloseReminders'),
+        loadDurableState<WorkGroup[]>('workGroups'),
+        loadDurableState<number>('weeklyBudgetHours'),
+        loadDurableState<WorkGroupBudgetSnapshot[]>('workGroupBudgetHistory'),
       ]);
 
       if (cancelled) return;
@@ -3999,6 +4248,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingDayCloseRemindersState(savedPendingDayCloseReminders.value);
         setStorageItemSync('taio_pending_dayclose_reminders', savedPendingDayCloseReminders.value);
       }
+      if (Array.isArray(savedWorkGroups?.value) && savedWorkGroups.value.length > 0) {
+        setWorkGroups(savedWorkGroups.value);
+      }
+      if (typeof savedWeeklyBudgetHours?.value === 'number' && savedWeeklyBudgetHours.value > 0) {
+        setWeeklyBudgetHoursState(savedWeeklyBudgetHours.value);
+      }
+      if (Array.isArray(savedBudgetHistory?.value)) {
+        setWorkGroupBudgetHistory(savedBudgetHistory.value);
+      }
       if (savedInterruptions?.value) {
         setInterruptions(savedInterruptions.value);
       }
@@ -4159,6 +4417,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     broadcastWindowBus('listItems');
   }, [listItems]);
 
+  useEffect(() => {
+    if (!isHydratedRef.current) return;
+    if (skipNextBroadcastRef.current.workGroups) {
+      skipNextBroadcastRef.current.workGroups = false;
+      return;
+    }
+    saveDurableState('workGroups', workGroups, Date.now());
+    broadcastWindowBus('workGroups');
+  }, [workGroups]);
+
+  useEffect(() => {
+    if (!isHydratedRef.current) return;
+    if (skipNextBroadcastRef.current.workGroupBudgetHistory) {
+      skipNextBroadcastRef.current.workGroupBudgetHistory = false;
+      return;
+    }
+    saveDurableState('workGroupBudgetHistory', workGroupBudgetHistory, Date.now());
+    broadcastWindowBus('workGroupBudgetHistory');
+  }, [workGroupBudgetHistory]);
+
   // PRD v0.3.50 Part A, v0.3.57 Part J & v0.3.63 A-1/A-4/A-7:
   // Always keep latest cross-window sync processor in ref and subscribe unconditionally on mount.
   processWindowBusMessageRef.current = async (msg: WindowBusMessage) => {
@@ -4273,6 +4551,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (saved?.value && Array.isArray(saved.value)) {
           skipNextBroadcastRef.current.listItems = true;
           setListItems(prev => mergeCollectionsByUpdatedAt(prev, saved.value, deletedIds));
+        }
+      } else if (msg.dataset === 'workGroups') {
+        const saved = await loadDurableState<WorkGroup[]>('workGroups');
+        if (saved?.value && Array.isArray(saved.value)) {
+          skipNextBroadcastRef.current.workGroups = true;
+          setWorkGroups(saved.value);
+        }
+      } else if (msg.dataset === 'workGroupBudgetHistory') {
+        const [savedHist, savedHours] = await Promise.all([
+          loadDurableState<WorkGroupBudgetSnapshot[]>('workGroupBudgetHistory'),
+          loadDurableState<number>('weeklyBudgetHours'),
+        ]);
+        if (savedHist?.value && Array.isArray(savedHist.value)) {
+          skipNextBroadcastRef.current.workGroupBudgetHistory = true;
+          setWorkGroupBudgetHistory(savedHist.value);
+        }
+        if (typeof savedHours?.value === 'number' && savedHours.value > 0) {
+          setWeeklyBudgetHoursState(savedHours.value);
         }
       } else if (msg.dataset === 'closedDays') {
         const saved = await loadDurableState<ClosedDaysMap>('closedDays');
@@ -4425,6 +4721,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       {
         profile,
         userProfileDetail,
+        workGroups,
+        weeklyBudgetHours,
+        workGroupBudgetHistory,
         goals,
         lists,
         listItems,
@@ -4442,6 +4741,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nowTs = Date.now();
     setProfile(nextState.profile);
     setUserProfileDetail(nextState.userProfileDetail);
+    if (Array.isArray(nextState.workGroups)) {
+      setWorkGroups(nextState.workGroups);
+      saveDurableState('workGroups', nextState.workGroups, nowTs);
+    }
+    if (typeof nextState.weeklyBudgetHours === 'number') {
+      setWeeklyBudgetHoursState(nextState.weeklyBudgetHours);
+      saveDurableState('weeklyBudgetHours', nextState.weeklyBudgetHours, nowTs);
+    }
+    if (Array.isArray(nextState.workGroupBudgetHistory)) {
+      setWorkGroupBudgetHistory(nextState.workGroupBudgetHistory);
+      saveDurableState('workGroupBudgetHistory', nextState.workGroupBudgetHistory, nowTs);
+    }
     setGoals(nextState.goals);
     setLists(nextState.lists);
     setListItems(nextState.listItems);
@@ -4484,6 +4795,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const exportedObj = buildTaioExportV1({
       profile,
       userProfileDetail,
+      workGroups,
+      weeklyBudgetHours,
+      workGroupBudgetHistory,
       goals,
       lists,
       listItems,
@@ -4508,7 +4822,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return summary;
       },
     },
-    [goals, lists, listItems, blocks, dailyCardItems, interruptions, backlogCards, timeLedger, dayTemplate, importedDays]
+    [workGroups, weeklyBudgetHours, workGroupBudgetHistory, goals, lists, listItems, blocks, dailyCardItems, interruptions, backlogCards, timeLedger, dayTemplate, importedDays]
   );
 
   const exportTaioJsonV1 = () => {
@@ -5226,6 +5540,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       toggleListItemCheck,
       updateListItem,
       archiveListItem,
+      sendListItemToToday,
+      workGroups,
+      setWorkGroups,
+      weeklyBudgetHours,
+      setWeeklyBudgetHours,
+      workGroupBudgetHistory,
+      updateWorkGroupPercent,
+      updateWorkGroupMeta,
+      applyWorkGroupPreset,
+      addCustomWorkGroup,
+      archiveWorkGroup,
+      recordWorkGroupBudgetSnapshot,
+      swipePriorityGroupId,
+      setSwipePriorityGroupId,
+      moveDailyCardItemToIdeaList,
       userProfileDetail,
       setUserProfileDetail,
       updateUserProfileDetail,

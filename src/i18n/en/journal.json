@@ -221,5 +221,16 @@
   "updated": "Updated",
   "runningTag": "running",
   "stopTaskTitle": "Stop / End task",
-  "startTaskTitle": "Start this task now"
+  "startTaskTitle": "Start this task now",
+  "listToTodayToast": "Added \"{{title}}\" to today",
+  "movedToIdeaListToast": "Moved \"{{title}}\" back to Ideas list",
+  "groupDotTooltip": "Group: {{name}} · Tap to change",
+  "groupSuggestedTooltip": "Suggested group: {{name}} · Tap to confirm or change",
+  "chooseWorkGroup": "Choose work group",
+  "workGroupAssignedToast": "Assigned group \"{{name}}\"",
+  "swipePriorityGroupToggle": "Prioritize under-budget group",
+  "swipeHighCarryFilter": "Carried ≥ 10x ({{count}})",
+  "swipeDoThisWeekBtn": "Do this week",
+  "swipeMoveToIdeasBtn": "Move to Ideas list",
+  "swipeDropBtn": "Drop"
 }

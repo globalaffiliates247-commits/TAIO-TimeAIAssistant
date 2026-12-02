@@ -1,7 +1,7 @@
 'use client';
 // PRD B34 v0.3.26: "Chưa phân loại". Rows stay quiet (title + one chevron); the next-step choices
 // appear only for the selected row, all in one neutral style.
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { useApp } from '@/context/AppContext';
 import { getDeviceCalendarDate } from '@/core/clock';
 import { countSwipeDeck } from '@/domain/swipeDeck';
@@ -23,6 +23,7 @@ export const UnsortedSection: React.FC = () => {
   const [selected, setSelected] = useState<string | null>(null);
   const [pickerItemId, setPickerItemId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const lastAddTodayRef = useRef<{ id: string; at: number }>({ id: '', at: 0 });
 
   // Unified swipe deck count (A2.4 & A3.4)
   const totalDeckCount = useMemo(() => {
@@ -76,7 +77,13 @@ export const UnsortedSection: React.FC = () => {
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-xs text-[#8E897A] mr-1">{t('basket.next_step', 'Bước tiếp theo:')}</span>
                     {(it.estimatedMinutes ?? 99) <= 2 && <button className={chip} onClick={() => processInboxItem(it.id, 'done_2min')}>{t('basket.do_now_2min', 'Làm luôn (2 phút)')}</button>}
-                    <button className={chip} onClick={() => { addDailyCardItem({ text: it.title, date: getDeviceCalendarDate(), goalId: it.linkedGoalId, goalName: it.linkedGoalName }); processInboxItem(it.id, 'schedule', { quadrant: 2 }); }}>{t('basket.add_to_today', 'Đưa vào hôm nay')}</button>
+                    <button className={chip} onClick={() => {
+                      const now = Date.now();
+                      if (lastAddTodayRef.current.id === it.id && now - lastAddTodayRef.current.at < 500) return;
+                      lastAddTodayRef.current = { id: it.id, at: now };
+                      addDailyCardItem({ text: it.title, date: getDeviceCalendarDate(), goalId: it.linkedGoalId, goalName: it.linkedGoalName, groupId: it.groupId });
+                      processInboxItem(it.id, 'schedule', { quadrant: 2 });
+                    }}>{t('basket.add_to_today', 'Đưa vào hôm nay')}</button>
                     <button className={chip} onClick={() => processInboxItem(it.id, 'schedule', { quadrant: 2 })}>{t('basket.schedule', 'Lên lịch')}</button>
                     <div className="relative inline-block">
                       <button

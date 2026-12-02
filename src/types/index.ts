@@ -164,6 +164,25 @@ export interface Milestone {
 
 export type GoalProgressType = 'key_result' | 'tasks' | 'time_commitment';
 
+export interface WorkGroup {
+  id: string;
+  name: string;
+  color: string; // Hex e.g. '#2563EB'
+  icon: string;  // Lucide outline icon key e.g. 'Briefcase' | 'Megaphone' | 'BookOpen' | 'Heart' | 'Home' | 'Users'
+  order: number;
+  targetPercent: number; // 0-100
+  archived?: boolean;
+  updatedAt?: number;
+}
+
+export interface WorkGroupBudgetSnapshot {
+  effectiveFrom: string; // YYYY-MM-DD (typically Monday of the week budget applies from)
+  weeklyHoursBudget: number; // e.g. 50
+  groupPercents: Record<string, number>; // groupId -> targetPercent
+  reservePercent: number; // "Dự phòng phát sinh" = max(0, 100 - sum)
+  updatedAt: number;
+}
+
 export interface Goal {
   id: string;
   name: string;
@@ -172,6 +191,7 @@ export interface Goal {
   dailyBudgetMins: number;
   deadline: string;
   milestones: Milestone[];
+  groupId?: string;
   workArea?: 'Business' | 'Product' | 'Operations' | 'Personal' | 'uncategorized' | string;
   progressPercent: number;
   progressType?: GoalProgressType; // B7 v0.3.18/v0.3.19: default 'tasks'
@@ -382,6 +402,7 @@ export interface InboxItem {
   estimatedMinutes?: number;
   linkedGoalId?: string;
   linkedGoalName?: string;
+  groupId?: string;
   suggestedQuadrant?: 1 | 2 | 3 | 4;
   status: 'inbox' | 'scheduled' | 'done_2min' | 'delegated' | 'dropped';
   updatedAt?: string | number;
@@ -444,6 +465,7 @@ export interface DailyCardItem {
   id: string;
   text: string;
   date: string; // "YYYY-MM-DD"
+  groupId?: string;
   goalId?: string;
   goalName?: string;
   nodeId?: string; // PRD v0.3.38 Part C: Unified WorkNode reference
@@ -615,6 +637,7 @@ export interface BacklogCard {
   sourceId?: string;
   ageDays: number;
   snoozesCount: number;
+  groupId?: string;
   goalId?: string;
   goalName?: string;
   nodeId?: string; // PRD v0.3.38 Part C: Unified WorkNode reference

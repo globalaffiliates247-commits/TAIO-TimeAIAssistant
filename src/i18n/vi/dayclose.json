@@ -34,6 +34,8 @@
     "skipThisDay": "Bỏ qua ngày này",
     "startDayPastUnclosed": "Hôm qua chưa khép · còn {{count}} việc đang chờ",
     "fastCloseBtn": "Khép nhanh",
-    "viewJournalBtn": "Xem nhật ký"
+    "viewJournalBtn": "Xem nhật ký",
+    "todayGroupPrefix": "Hôm nay:",
+    "plannedShort": "dự kiến"
   }
 }

@@ -25,6 +25,7 @@ import { getDeviceCalendarDate, getDeviceTimeMinutes, timeToMinutes } from '@/co
 import { formatDuration } from '@/i18n/format';
 import { useT } from '@/i18n/useT';
 import { isCoolPalette } from '../types';
+import { budgetVsActual, resolveBudgetForDate } from '@/features/workgroups';
 
 export const CloseDayModal: React.FC = () => {
   const { t } = useT();
@@ -45,6 +46,9 @@ export const CloseDayModal: React.FC = () => {
     closeDayTargetDate,
     dayCloseConfig,
     language,
+    workGroups,
+    weeklyBudgetHours,
+    workGroupBudgetHistory,
   } = useApp();
 
   const isCool = isCoolPalette(palette);
@@ -195,17 +199,36 @@ export const CloseDayModal: React.FC = () => {
               const doneCount = targetDayItems.filter(i => i.status === 'done' || i.status === 'auto_done').length;
               const droppedCount = targetDayItems.filter(i => i.status === 'dropped').length;
               const carriedCount = targetDayItems.filter(i => i.status === 'carried').length;
+              const snapForDay = resolveBudgetForDate(workGroupBudgetHistory, workGroups, weeklyBudgetHours, targetDate);
+              const dayGroupReport = budgetVsActual(dailyCardItems, workGroups, snapForDay, { startDate: targetDate, endDate: targetDate }, goals);
+              const activeGroupSnippets = dayGroupReport.rows
+                .filter(r => r.actualHours > 0 || r.plannedHours > 0)
+                .slice(0, 3)
+                .map(r => {
+                  const shortName = r.name.split(/[–/,]/)[0].trim();
+                  const hUnit = t('goals:workgroups.hShort', 'g');
+                  return `${shortName} ${r.actualHours}${hUnit} / ${r.plannedHours}${hUnit} ${t('dayclose.plannedShort', 'dự kiến')}`;
+                });
+
               return (
-                <div className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-between shadow-2xs">
-                  <span>
-                    {t('dayclose.summaryCounts', {
-                      total: totalPlanned,
-                      done: doneCount,
-                      dropped: droppedCount,
-                      carried: carriedCount,
-                      defaultValue: `Đã xếp ${totalPlanned} việc · xong ${doneCount} · bỏ qua ${droppedCount} · dời ${carriedCount}`,
-                    })}
-                  </span>
+                <div className="space-y-1.5">
+                  <div className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-between shadow-2xs">
+                    <span>
+                      {t('dayclose.summaryCounts', {
+                        total: totalPlanned,
+                        done: doneCount,
+                        dropped: droppedCount,
+                        carried: carriedCount,
+                        defaultValue: `Đã xếp ${totalPlanned} việc · xong ${doneCount} · bỏ qua ${droppedCount} · dời ${carriedCount}`,
+                      })}
+                    </span>
+                  </div>
+                  {activeGroupSnippets.length > 0 && (
+                    <div className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[11px] text-slate-600">
+                      <span className="font-semibold text-slate-800">{t('dayclose.todayGroupPrefix', 'Hôm nay:')}</span>{' '}
+                      {activeGroupSnippets.join(' · ')}
+                    </div>
+                  )}
                 </div>
               );
             })()}

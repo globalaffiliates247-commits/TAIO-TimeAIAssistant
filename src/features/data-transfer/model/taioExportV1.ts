@@ -16,7 +16,9 @@ import {
   ProjectStatus,
   InterruptionActivityCategory,
   TimeLedgerCategory,
-  ClosedDaysMap
+  ClosedDaysMap,
+  WorkGroup,
+  WorkGroupBudgetSnapshot
 } from '../../../types';
 import { getDeviceCalendarDate } from '@/core/clock';
 import { PROFILES } from '../../../data/mockData';
@@ -106,6 +108,9 @@ export interface TaioExportV1 {
   timezone?: string;
   source?: string;
   user?: Record<string, unknown>;
+  workGroups?: Array<Record<string, unknown>>;
+  weeklyBudgetHours?: number;
+  workGroupBudgetHistory?: Array<Record<string, unknown>>;
   goals?: Array<Record<string, unknown>>;
   projects?: Array<Record<string, unknown>>;
   lists?: Array<Record<string, unknown>>;
@@ -160,6 +165,9 @@ export interface TaioImportSummary {
 export interface AppImportableState {
   profile: UserProfile;
   userProfileDetail: UserProfileDetail;
+  workGroups?: WorkGroup[];
+  weeklyBudgetHours?: number;
+  workGroupBudgetHistory?: WorkGroupBudgetSnapshot[];
   goals: Goal[];
   lists: AppList[];
   listItems: ListItem[];
@@ -429,6 +437,9 @@ export function applyTaioImport(
   // Start from current state (merge) or clean state (replace)
   let nextProfile: UserProfile = currentState.profile;
   let nextProfileDetail: UserProfileDetail = { ...currentState.userProfileDetail };
+  let nextWorkGroups: WorkGroup[] = mode === 'replace' ? [] : [...(currentState.workGroups || [])];
+  let nextWeeklyBudgetHours: number = typeof currentState.weeklyBudgetHours === 'number' ? currentState.weeklyBudgetHours : 50;
+  let nextBudgetHistory: WorkGroupBudgetSnapshot[] = mode === 'replace' ? [] : [...(currentState.workGroupBudgetHistory || [])];
   let nextGoals: Goal[] = mode === 'replace' ? [] : [...currentState.goals];
   let nextLists: AppList[] = mode === 'replace' ? [] : [...currentState.lists];
   let nextListItems: ListItem[] = mode === 'replace' ? [] : [...currentState.listItems];
@@ -442,6 +453,48 @@ export function applyTaioImport(
   let nextDayTemplate: DayTemplateSlot[] = mode === 'replace' ? [] : [...currentState.dayTemplate];
   let nextImportedDays: ExportedDayRecord[] = mode === 'replace' ? [] : [...currentState.importedDays];
   let nextClosedDays: ClosedDaysMap = mode === 'replace' ? {} : { ...(currentState.closedDays || {}) };
+
+  // Import WorkGroups & budget configuration / history (PRD v0.3.63 B3.1-B3.5)
+  if (typeof payload.weeklyBudgetHours === 'number' && payload.weeklyBudgetHours > 0) {
+    nextWeeklyBudgetHours = payload.weeklyBudgetHours;
+  }
+  if (Array.isArray(payload.workGroups)) {
+    const wgCounter = { added: 0, updated: 0, skipped: 0 };
+    payload.workGroups.forEach((rawWg, idx) => {
+      if (!rawWg || typeof rawWg !== 'object' || typeof rawWg.id !== 'string' || typeof rawWg.name !== 'string') return;
+      const wgTs = toEpochMs(rawWg.updatedAt as string | number | undefined) || fileExportedTs;
+      const wg: WorkGroup = {
+        id: rawWg.id.trim(),
+        name: rawWg.name.trim(),
+        color: typeof rawWg.color === 'string' && rawWg.color.trim() ? rawWg.color.trim() : '#2563EB',
+        icon: typeof rawWg.icon === 'string' && rawWg.icon.trim() ? rawWg.icon.trim() : 'Layers',
+        order: typeof rawWg.order === 'number' ? rawWg.order : idx + 1,
+        targetPercent: typeof rawWg.targetPercent === 'number' ? rawWg.targetPercent : 0,
+        archived: Boolean(rawWg.archived),
+        updatedAt: wgTs,
+      };
+      nextWorkGroups = mergeItemById(nextWorkGroups, wg, wgTs, mode, wgCounter);
+    });
+  }
+  if (Array.isArray(payload.workGroupBudgetHistory)) {
+    const snapMap = new Map<string, WorkGroupBudgetSnapshot>();
+    nextBudgetHistory.forEach(s => { if (s?.effectiveFrom) snapMap.set(s.effectiveFrom, s); });
+    payload.workGroupBudgetHistory.forEach((rawSnap: any) => {
+      if (!rawSnap || typeof rawSnap !== 'object' || typeof rawSnap.effectiveFrom !== 'string') return;
+      const prev = snapMap.get(rawSnap.effectiveFrom);
+      const inTs = typeof rawSnap.updatedAt === 'number' ? rawSnap.updatedAt : fileExportedTs;
+      if (!prev || inTs > (prev.updatedAt || 0) || mode === 'replace') {
+        snapMap.set(rawSnap.effectiveFrom, {
+          effectiveFrom: rawSnap.effectiveFrom,
+          weeklyHoursBudget: Number(rawSnap.weeklyHoursBudget) || nextWeeklyBudgetHours,
+          groupPercents: (rawSnap.groupPercents && typeof rawSnap.groupPercents === 'object') ? { ...rawSnap.groupPercents } : {},
+          reservePercent: typeof rawSnap.reservePercent === 'number' ? rawSnap.reservePercent : 0,
+          updatedAt: inTs,
+        });
+      }
+    });
+    nextBudgetHistory = Array.from(snapMap.values()).sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+  }
 
   // Merge incoming tombstones (PRD v0.3.36 Part F2.3)
   if (Array.isArray(payload.deletedItems)) {
@@ -674,6 +727,9 @@ export function applyTaioImport(
 
       const desc = typeof rawGoal.description === 'string' ? rawGoal.description : gName;
 
+      const rawGroupId = typeof rawGoal.groupId === 'string' && rawGoal.groupId.trim() ? rawGoal.groupId.trim() : undefined;
+      const rawWorkArea = typeof rawGoal.workArea === 'string' && rawGoal.workArea.trim() ? rawGoal.workArea.trim() : undefined;
+
       const mappedGoal: Goal = {
         id: gId,
         name: gName,
@@ -682,7 +738,8 @@ export function applyTaioImport(
         dailyBudgetMins: minsPerDay,
         deadline: deadlineStr,
         milestones: [],
-        workArea: gId === 'g1' ? 'Personal' : gId === 'g3' ? 'Business' : 'Product',
+        groupId: rawGroupId,
+        workArea: rawWorkArea,
         progressPercent: 0,
         progressType: pType,
         keyResultUnit: keyResultObj?.label,
@@ -703,6 +760,8 @@ export function applyTaioImport(
         extra: extractExtra(rawGoal, [
           'id',
           'name',
+          'groupId',
+          'workArea',
           'progressType',
           'commitment',
           'keyResult',
@@ -1165,6 +1224,7 @@ export function applyTaioImport(
         status: (['open', 'done', 'carried', 'left', 'dropped', 'in_progress', 'auto_done', 'awaiting_confirm'].includes(jObj.status as string)
           ? jObj.status
           : 'open') as ItemStatus,
+        groupId: typeof jObj.groupId === 'string' && jObj.groupId.trim() ? jObj.groupId.trim() : undefined,
         goalId: typeof jObj.goalId === 'string' ? jObj.goalId : undefined,
         goalName: typeof jObj.goalName === 'string' ? jObj.goalName : undefined,
         milestoneId: typeof jObj.milestoneId === 'string' ? jObj.milestoneId : undefined,
@@ -1301,6 +1361,9 @@ export function applyTaioImport(
     nextState: {
       profile: nextProfile,
       userProfileDetail: nextProfileDetail,
+      workGroups: nextWorkGroups,
+      weeklyBudgetHours: nextWeeklyBudgetHours,
+      workGroupBudgetHistory: nextBudgetHistory,
       goals: nextGoals,
       lists: nextLists,
       listItems: nextListItems,
@@ -1356,6 +1419,8 @@ export function buildTaioExportV1(state: AppImportableState): TaioExportV1 {
         current: g.keyResultCurrent ?? 0,
       };
     }
+    if (g.groupId) base.groupId = g.groupId;
+    if (g.workArea) base.workArea = g.workArea;
     if (g.start) base.start = g.start;
     if (g.deadline) base.deadline = g.deadline;
     base.description = g.measurableResult;
@@ -1435,6 +1500,7 @@ export function buildTaioExportV1(state: AppImportableState): TaioExportV1 {
     start: item.start || null,
     end: item.end || null,
     status: item.status,
+    groupId: item.groupId || null,
     goalId: item.goalId || null,
     goalName: item.goalName || null,
     milestoneId: item.milestoneId || null,
@@ -1530,6 +1596,9 @@ export function buildTaioExportV1(state: AppImportableState): TaioExportV1 {
       profile: state.profile.type === 'owner' ? 'business_owner' : state.profile.type,
       defaultHomeScreen: state.userProfileDetail.defaultHomeScreen,
     },
+    workGroups: (state.workGroups || []) as unknown as Array<Record<string, unknown>>,
+    weeklyBudgetHours: state.weeklyBudgetHours,
+    workGroupBudgetHistory: (state.workGroupBudgetHistory || []) as unknown as Array<Record<string, unknown>>,
     goals: exportedGoals,
     projects: exportedProjects,
     nodes: convertLegacyToWorkNodes(state.goals, projectItems as any) as unknown as Array<Record<string, unknown>>,

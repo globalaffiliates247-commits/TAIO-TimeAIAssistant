@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useApp } from '../context/AppContext';
+import { useT } from '@/i18n/useT';
 import { 
   X, 
   Plus, 
@@ -37,8 +38,17 @@ export const ListsModal: React.FC = () => {
     toggleListItemCheck,
     updateListItem,
     archiveListItem,
+    sendListItemToToday,
     goals
   } = useApp();
+  const { t } = useT();
+  const lastSendToTodayRef = useRef<{ id: string; at: number }>({ id: '', at: 0 });
+  const handleSendToToday = (item: ListItem) => {
+    const now = Date.now();
+    if (lastSendToTodayRef.current.id === item.id && now - lastSendToTodayRef.current.at < 500) return;
+    lastSendToTodayRef.current = { id: item.id, at: now };
+    sendListItemToToday(item.id);
+  };
 
   const [searchQuery, setSearchQuery] = useState('');
   const [quickInput, setQuickInput] = useState('');
@@ -472,13 +482,24 @@ export const ListsModal: React.FC = () => {
                                 })}
                               </div>
 
-                              <button
-                                onClick={() => archiveListItem(item.id)}
-                                className="text-slate-500 hover:text-slate-700 p-1"
-                                title="Lưu trữ"
-                              >
-                                <Archive className="w-3.5 h-3.5" />
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSendToToday(item)}
+                                  className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 flex items-center gap-1 transition-colors cursor-pointer"
+                                  title={t('basket.add_to_today', 'Đưa vào hôm nay')}
+                                >
+                                  <ArrowRight className="w-3 h-3" />
+                                  <span>{t('basket.add_to_today', 'Đưa vào hôm nay')}</span>
+                                </button>
+                                <button
+                                  onClick={() => archiveListItem(item.id)}
+                                  className="text-slate-500 hover:text-slate-700 p-1"
+                                  title="Lưu trữ"
+                                >
+                                  <Archive className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
                           </div>
                         );

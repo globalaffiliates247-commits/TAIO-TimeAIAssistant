@@ -26,9 +26,11 @@ import {
 } from '../core/clock';
 import { useT } from '../i18n/useT';
 import { buildSwipeDeck, SwipeDeckItem } from '@/domain/swipeDeck';
+import { resolveItemGroup, computeFourWeekGroupTrend } from '@/features/workgroups';
 
 export interface SwipeDeckCard extends BacklogCard {
   sourceType: 'flex' | 'basket' | 'backlog';
+  carryCount?: number;
 }
 
 const VI_WEEKDAYS = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
@@ -63,6 +65,12 @@ export const SwipeReviewModal: React.FC = () => {
     blocks,
     palette,
     profile,
+    workGroups,
+    weeklyBudgetHours,
+    workGroupBudgetHistory,
+    swipePriorityGroupId,
+    setSwipePriorityGroupId,
+    moveDailyCardItemToIdeaList,
   } = useApp();
   const { t } = useT();
 
@@ -70,6 +78,9 @@ export const SwipeReviewModal: React.FC = () => {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [sessionCards, setSessionCards] = useState<SwipeDeckCard[]>([]);
   const [sessionHistory, setSessionHistory] = useState<Array<{ card: SwipeDeckCard; action: 'plan' | 'later' | 'done_now' | 'drop' }>>([]);
+  const [prioritizeShortfall, setPrioritizeShortfall] = useState<boolean>(Boolean(swipePriorityGroupId));
+  const [onlyHighCarry, setOnlyHighCarry] = useState<boolean>(false);
+  const lastSwipeClickRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   
   // 3-step planning state for current card (B28 v0.3.16)
   const [isPlanningStep, setIsPlanningStep] = useState(false);
@@ -88,18 +99,39 @@ export const SwipeReviewModal: React.FC = () => {
   const [dragX, setDragX] = useState<number>(0);
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
-  // B35.1 (PRD v0.3.27): Quẹt thẻ: việc Linh động hôm nay trước, rồi tới Rổ
+  // B35.1 (PRD v0.3.27) & v0.3.63 B4.4: Quẹt thẻ với ưu tiên nhóm thiếu giờ & lọc việc dời ≥ 10 lần
+  const todayStrForDeck = getDeviceCalendarDate();
+  const autoShortfallGroupId = React.useMemo(() => {
+    if (swipePriorityGroupId) return swipePriorityGroupId;
+    const trend = computeFourWeekGroupTrend(dailyCardItems, workGroups, workGroupBudgetHistory, 50, todayStrForDeck, goals);
+    return trend.find(tr => tr.needsAdjustmentSuggestion)?.groupId || null;
+  }, [swipePriorityGroupId, dailyCardItems, workGroups, workGroupBudgetHistory, todayStrForDeck, goals]);
+
+  const highCarryCount = React.useMemo(() => {
+    const flexHigh = dailyCardItems.filter(i => i.status !== 'done' && i.status !== 'dropped' && i.status !== 'carried' && (i.carryCount || 0) >= 10).length;
+    const backHigh = backlogCards.filter(c => (c.snoozesCount || 0) >= 10).length;
+    return flexHigh + backHigh;
+  }, [dailyCardItems, backlogCards]);
+
   React.useEffect(() => {
     if (isSwipeModalOpen) {
       const today = getDeviceCalendarDate();
-      
+      const activePriorityGid = prioritizeShortfall ? autoShortfallGroupId : null;
+
       // PRD v0.3.38 Part A: Unified buildSwipeDeck from domain (exact parity across all entry points)
-      const deck: SwipeDeckCard[] = buildSwipeDeck(dailyCardItems, inbox as any, backlogCards, today).map(item => ({
+      const deck: SwipeDeckCard[] = buildSwipeDeck(dailyCardItems, inbox as any, backlogCards, today, {
+        onlyHighCarry,
+        priorityGroupId: activePriorityGid,
+        resolveGroupId: (item) => {
+          const r = resolveItemGroup(item, goals, workGroups);
+          return r.groupId === 'uncategorized' ? undefined : r.groupId;
+        },
+      }).map(item => ({
         ...item,
-        whyThisCard: item.sourceType === 'flex' 
-          ? t('swipe.flexibleBadge', 'Linh động') 
-          : item.sourceType === 'basket' 
-            ? t('swipe.basketBadge', 'Rổ việc') 
+        whyThisCard: item.sourceType === 'flex'
+          ? (item.whyThisCard || t('swipe.flexibleBadge', 'Linh động'))
+          : item.sourceType === 'basket'
+            ? t('swipe.basketBadge', 'Rổ việc')
             : item.whyThisCard || '',
       })) as SwipeDeckCard[];
 
@@ -110,7 +142,7 @@ export const SwipeReviewModal: React.FC = () => {
       setShowCustomSlotPicker(false);
       setDragX(0);
     }
-  }, [isSwipeModalOpen, dailyCardItems, inbox, backlogCards, t]);
+  }, [isSwipeModalOpen, dailyCardItems, inbox, backlogCards, t, onlyHighCarry, prioritizeShortfall, autoShortfallGroupId, goals, workGroups]);
 
   if (!isSwipeModalOpen) return null;
 
@@ -120,6 +152,12 @@ export const SwipeReviewModal: React.FC = () => {
   // B35.1: "Để mai" = move flex task to tomorrow; "Xếp" = place into first free slot
   const handleAction = (action: 'plan' | 'later' | 'done_now' | 'drop') => {
     if (!currentCard) return;
+    const nowClick = Date.now();
+    const clickKey = `${currentCard.id}:${action}`;
+    if (lastSwipeClickRef.current.key === clickKey && nowClick - lastSwipeClickRef.current.at < 500) {
+      return;
+    }
+    lastSwipeClickRef.current = { key: clickKey, at: nowClick };
     setDragX(0);
 
     if (action === 'plan') {
@@ -255,6 +293,12 @@ export const SwipeReviewModal: React.FC = () => {
 
   const submitPlan = () => {
     if (!currentCard) return;
+    const nowSubmit = Date.now();
+    const clickKey = `${currentCard.id}:submitPlan`;
+    if (lastSwipeClickRef.current.key === clickKey && nowSubmit - lastSwipeClickRef.current.at < 500) {
+      return;
+    }
+    lastSwipeClickRef.current = { key: clickKey, at: nowSubmit };
     handleSwipeAction(currentCard.id, 'plan', {
       durationMins: planDuration,
       deadline: resolvedDeadlineLabel,
@@ -359,7 +403,42 @@ export const SwipeReviewModal: React.FC = () => {
         </div>
 
         {/* Modal Body */}
-        <div className="p-5 sm:p-6 flex flex-col items-center max-h-[82vh] overflow-y-auto overscroll-contain">
+        <div className="p-5 sm:p-6 flex flex-col items-center max-h-[82vh] overflow-y-auto overscroll-contain space-y-3">
+          {/* PRD v0.3.63 Part B4.4: Under-budget group priority & >=10 carry bucket filters */}
+          {(autoShortfallGroupId || highCarryCount > 0 || onlyHighCarry || prioritizeShortfall) && (
+            <div className="w-full flex flex-wrap items-center gap-1.5 text-[11px]">
+              {autoShortfallGroupId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextVal = !prioritizeShortfall;
+                    setPrioritizeShortfall(nextVal);
+                    if (!nextVal) setSwipePriorityGroupId(null);
+                  }}
+                  className={`px-2.5 py-1 rounded-full border font-semibold transition-colors cursor-pointer ${
+                    prioritizeShortfall
+                      ? 'bg-[var(--taio-brand-soft)] border-[var(--taio-brand)]/40 text-[var(--taio-brand)]'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {t('journal:swipePriorityGroupToggle', 'Ưu tiên nhóm đang thiếu giờ')}
+                </button>
+              )}
+              {(highCarryCount > 0 || onlyHighCarry) && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyHighCarry(prev => !prev)}
+                  className={`px-2.5 py-1 rounded-full border font-semibold transition-colors cursor-pointer ${
+                    onlyHighCarry
+                      ? 'bg-amber-100 border-amber-400 text-amber-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {t('journal:swipeHighCarryFilter', { count: highCarryCount, defaultValue: `Dời ≥ 10 lần (${highCarryCount})` })}
+                </button>
+              )}
+            </div>
+          )}
           {!isSessionFinished ? (
             <div className="w-full space-y-4">
               {/* Progress counter */}
@@ -650,8 +729,46 @@ export const SwipeReviewModal: React.FC = () => {
                 </div>
               )}
 
-              {/* B28 v0.3.11: Two arrow buttons (Left = Để sau, Right = Lên lịch) + small trash button (Bỏ hẳn) */}
-              {!isPlanningStep && (
+              {/* B28 v0.3.11 & v0.3.63 B4.4: Standard swipe actions vs >=10-carry 3-option triage */}
+              {!isPlanningStep && ((onlyHighCarry || (currentCard.carryCount || currentCard.snoozesCount || 0) >= 10) ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => handleAction('plan')}
+                    className={`flex-1 py-2.5 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition-all font-bold text-xs shadow-sm cursor-pointer ${
+                      isCool
+                        ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                        : 'bg-[var(--taio-brand)] hover:bg-[var(--taio-brand-hover)] text-[var(--taio-on-brand)] taio-btn-primary'
+                    }`}
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>{t('journal:swipeDoThisWeekBtn', 'Làm tuần này')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (currentCard.sourceType === 'flex' && currentCard.sourceId) {
+                        moveDailyCardItemToIdeaList(currentCard.sourceId);
+                        setSessionHistory(prev => [...prev, { card: currentCard, action: 'later' }]);
+                        setCurrentIndex(prev => prev + 1);
+                      } else {
+                        handleAction('later');
+                      }
+                    }}
+                    className="flex-1 py-2.5 px-3 rounded-2xl bg-slate-50 border border-slate-200 hover:bg-slate-100 text-slate-800 flex items-center justify-center gap-1.5 transition-all font-bold text-xs cursor-pointer"
+                  >
+                    <span>{t('journal:swipeMoveToIdeasBtn', 'Về danh sách ý tưởng')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAction('drop')}
+                    className="py-2.5 px-3 rounded-2xl bg-white border border-slate-200 hover:bg-red-50 text-slate-500 hover:text-red-600 flex items-center justify-center gap-1 transition-all text-xs font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{t('journal:swipeDropBtn', 'Bỏ')}</span>
+                  </button>
+                </div>
+              ) : (
                 <div className="flex items-center justify-between gap-2.5 pt-2">
                   <button
                     onClick={() => handleAction('later')}
@@ -682,7 +799,7 @@ export const SwipeReviewModal: React.FC = () => {
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
-              )}
+              ))}
             </div>
           ) : (
             /* Session Completed Summary */

@@ -34,6 +34,8 @@
     "skipThisDay": "Skip this day",
     "startDayPastUnclosed": "Yesterday was not closed · {{count}} tasks waiting",
     "fastCloseBtn": "Fast close",
-    "viewJournalBtn": "View journal"
+    "viewJournalBtn": "View journal",
+    "todayGroupPrefix": "Today:",
+    "plannedShort": "planned"
   }
 }

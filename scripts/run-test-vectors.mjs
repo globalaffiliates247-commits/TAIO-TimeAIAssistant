@@ -32,6 +32,16 @@ import { findRecentDuplicateCard, findDuplicateCardGroups, buildMergedDuplicateP
 import { computeTemplateSuggestionsForDate, computeGapsWithSuggestions, findCurrentTemplateSuggestion } from '../src/features/tasks/model/templateSuggestions.ts';
 import { isMockCard, detectRemainingMockData } from '../src/features/data-transfer/model/mockCleanup.ts';
 import { applySequencedTimerPacket } from '../src/core/clock/desktopBridge.ts';
+import {
+  createWorkGroupsFromPreset,
+  updateGroupTargetPercent,
+  buildBudgetSnapshot,
+  resolveBudgetForDate,
+  resolveItemGroup,
+  suggestWorkGroup,
+  budgetVsActual,
+  computeFourWeekGroupTrend,
+} from '../src/features/workgroups/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1353,6 +1363,96 @@ for (const rt of ringTests) {
   if (okEmpty && okReal && okSeq) passed++;
   else {
     console.error('[FAIL] PRD v0.3.63 A-6/A-3 vectors failed', { okEmpty, okReal, okSeq, stEmpty, stWithReal, pkt1, pkt2 });
+    failed++;
+  }
+}
+
+// PRD v0.3.63 Part B & Part C Golden Vectors: WorkGroups, Time Budgets, Historical Snapshots & Same-ms Dedup
+{
+  const groups = createWorkGroupsFromPreset('product_focus', 1000);
+
+  // 1. Auto-suggest classification (B4.2)
+  const sgMkt = suggestWorkGroup({ text: 'Post clip LinkedIn', groups });
+  const sgHealth = suggestWorkGroup({ text: 'Tập gym sáng', groups });
+  const sgProduct = suggestWorkGroup({ text: 'Fix bug iOS Xcode', groups });
+  const sgDirectOverride = resolveItemGroup(
+    { groupId: 'wg-social', goalId: 'goal-prod' },
+    [{ id: 'goal-prod', title: 'App', groupId: 'wg-product', timeframe: 'weekly', progress: 0 }],
+    groups
+  );
+  const okSuggest =
+    sgMkt.groupId === 'wg-mkt' &&
+    sgHealth.groupId === 'wg-health' &&
+    sgProduct.groupId === 'wg-product' &&
+    sgDirectOverride.groupId === 'wg-social' &&
+    sgDirectOverride.source === 'item';
+
+  // 2. Budget rebalancing absorbs reserve first and keeps total <= 100% (B3.2)
+  const rebalanced = updateGroupTargetPercent(groups, 'wg-product', 45, 2000); // reserve was 5%, so increase of +10% shrinks reserve to 0% and trims others by 5%
+  const sumPct = rebalanced.groups.reduce((s, g) => s + g.targetPercent, 0) + rebalanced.reservePercent;
+  const okRebalance =
+    rebalanced.reservePercent === 0 &&
+    rebalanced.groups.find(g => g.id === 'wg-product')?.targetPercent === 45 &&
+    Math.abs(sumPct - 100) < 0.01;
+
+  // 3. budgetVsActual 3 hour buckets + uncategorized row (B4.3 & B5)
+  const weekSnap = buildBudgetSnapshot(groups, 50, '2026-11-30', 1000);
+  const items = [
+    { id: 'dc-1', text: 'Build feature', date: '2026-12-01', start: '09:00', end: '11:00', status: 'done', groupId: 'wg-product' }, // 2h measured
+    { id: 'dc-2', text: 'Auto log video', date: '2026-12-01', start: '13:00', end: '14:00', status: 'auto_done', groupId: 'wg-mkt' }, // 1h logged
+    { id: 'dc-3', text: 'Left open task', date: '2026-12-01', start: '15:00', end: '16:00', status: 'awaiting_confirm', groupId: 'wg-mkt' }, // 1h unclear
+    { id: 'dc-4', text: 'Misc errand', date: '2026-12-01', start: '17:00', end: '17:30', status: 'done' }, // 0.5h uncategorized
+  ];
+  const bva = budgetVsActual(items, groups, weekSnap, { startDate: '2026-11-30', endDate: '2026-12-06' }, []);
+  const prodRow = bva.rows.find(r => r.groupId === 'wg-product');
+  const mktRow = bva.rows.find(r => r.groupId === 'wg-mkt');
+  const okBva =
+    prodRow?.measuredMinutes === 120 &&
+    prodRow?.plannedHours === 17.5 &&
+    mktRow?.loggedMinutes === 60 &&
+    mktRow?.unclearMinutes === 60 &&
+    bva.uncategorizedRow.actualHours === 0.5 &&
+    bva.totalMeasuredHours === 2.5 &&
+    bva.totalLoggedHours === 1 &&
+    bva.totalUnclearHours === 1;
+
+  // 4. Historical effectiveFrom snapshot & 4-week trend with >=2 shortfall weeks (B3.4 & B4.4)
+  const adjustedGroups = updateGroupTargetPercent(groups, 'wg-product', 15, 3000).groups;
+  const histSnapshots = [
+    buildBudgetSnapshot(groups, 50, '2026-11-01', 1000),         // past weeks: wg-product 35% (17.5h)
+    buildBudgetSnapshot(adjustedGroups, 50, '2026-11-30', 3000), // current week: wg-product 15% (7.5h)
+  ];
+  const pastSnap = resolveBudgetForDate(histSnapshots, adjustedGroups, 50, '2026-11-18');
+  const currSnap = resolveBudgetForDate(histSnapshots, adjustedGroups, 50, '2026-12-01');
+  const trendItems = [
+    { id: 'w1', text: 'Done W-3', date: '2026-11-11', start: '09:00', end: '19:00', status: 'done', groupId: 'wg-product' }, // 10h
+    { id: 'w2', text: 'Done W-2', date: '2026-11-18', start: '09:00', end: '11:00', status: 'done', groupId: 'wg-product' }, // 2h (< 85% of 17.5h)
+    { id: 'w3', text: 'Done W-1', date: '2026-11-25', start: '09:00', end: '11:00', status: 'done', groupId: 'wg-product' }, // 2h (< 85% of 17.5h)
+    { id: 'w4', text: 'Done W-0', date: '2026-12-02', start: '09:00', end: '11:00', status: 'done', groupId: 'wg-product' }, // 2h (< 85% of 7.5h)
+  ];
+  const trendRows = computeFourWeekGroupTrend(trendItems, adjustedGroups, histSnapshots, 50, '2026-12-02', []);
+  const prodTrend = trendRows.find(r => r.groupId === 'wg-product');
+  const okTrend =
+    pastSnap.groupPercents['wg-product'] === 35 &&
+    currSnap.groupPercents['wg-product'] === 15 &&
+    prodTrend?.weeks[1]?.plannedHours === 17.5 &&
+    prodTrend?.weeks[3]?.plannedHours === 7.5 &&
+    (prodTrend?.consecutiveShortfallWeeks ?? 0) >= 2 &&
+    prodTrend?.needsAdjustmentSuggestion === true;
+
+  // 5. Same-millisecond duplicate detection (Part C)
+  const sameMsDup = findRecentDuplicateCard(
+    [{ id: 'dc-1733120000000', text: 'Quay video ngắn', date: '2026-12-02', start: '', status: 'todo' }],
+    { text: 'Quay video ngắn', date: '2026-12-02', start: '' },
+    1733120000000,
+    500
+  );
+  const okPartCDedup = sameMsDup.isDuplicate === true;
+
+  if (okSuggest && okRebalance && okBva && okTrend && okPartCDedup) {
+    passed++;
+  } else {
+    console.error('[FAIL] PRD v0.3.63 Part B/C vectors failed', { okSuggest, okRebalance, okBva, okTrend, okPartCDedup, bva, prodTrend });
     failed++;
   }
 }

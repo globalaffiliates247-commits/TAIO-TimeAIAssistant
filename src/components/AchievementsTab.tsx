@@ -5,6 +5,7 @@ import { useApp } from '../context/AppContext';
 import { GapLabel, TimeLedgerCategory } from '../types';
 import { HabitInsights } from './HabitInsights';
 import { computeGoalMetrics, computeTaskTimeEfficiency } from '../features/goals/goalMetrics';
+import { WorkGroupAnalyticsCard } from '../features/workgroups/ui/WorkGroupAnalyticsCard';
 import { getDeviceCalendarDate, timeToMinutes } from '@/core/clock';
 import { useT } from '@/i18n/useT';
 import { 
@@ -706,6 +707,9 @@ export const AchievementsTab: React.FC = () => {
 
           </div>
 
+          {/* PRD v0.3.63 Part B4.3 & B4.4: Weekly WorkGroup Planned vs Actual & Shortfall Suggestions */}
+          <WorkGroupAnalyticsCard />
+
           {/* 3. Undeclared Time Gaps (PRD B10 & B1b) */}
           <div className="bg-white border border-slate-200 rounded-3xl p-5 shadow-sm space-y-3">
             <div>
@@ -806,6 +810,9 @@ export const AchievementsTab: React.FC = () => {
               <span className="text-[11px] text-slate-500">Ước lượng ÷ Thực tế (&gt;100% là nhanh hơn dự kiến)</span>
             </div>
           </div>
+
+          {/* PRD v0.3.63 Part B4.3: Compact WorkGroup budget summary in Efficiency tab */}
+          <WorkGroupAnalyticsCard compact />
 
           {/* Detailed Task Execution Breakdown */}
           <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-4">

@@ -4,6 +4,9 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { PROFILES } from '../data/mockData';
 import { UserProfileType } from '../types';
+import { WorkGroupSetupPanel } from '../features/workgroups/ui/WorkGroupSetupPanel';
+import { getRecommendedPresetForProfile } from '../features/workgroups';
+import { useT } from '@/i18n/useT';
 import { 
   Sparkles, 
   CheckCircle2, 
@@ -29,7 +32,8 @@ const PROFILE_ICONS: Record<UserProfileType, any> = {
 };
 
 export const OnboardingModal: React.FC = () => {
-  const { isOnboarded, setIsOnboarded, setProfile, profile, setCurrentTab, addNewBlock, importProfessionSeed } = useApp();
+  const { t } = useT();
+  const { isOnboarded, setIsOnboarded, setProfile, profile, setCurrentTab, addNewBlock, importProfessionSeed, applyWorkGroupPreset } = useApp();
   const [selectedType, setSelectedType] = useState<UserProfileType>(profile.type);
   const [step, setStep] = useState<1 | 2>(1);
   const [weeklyTopFocus, setWeeklyTopFocus] = useState<string>('Hoàn thành bản nháp MVP cho TAIO Time App');
@@ -120,7 +124,10 @@ export const OnboardingModal: React.FC = () => {
 
             <div className="pt-4 flex justify-end">
               <button
-                onClick={() => setStep(2)}
+                onClick={() => {
+                  applyWorkGroupPreset(getRecommendedPresetForProfile(selectedType));
+                  setStep(2);
+                }}
                 className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-sm transition-all shadow-lg shadow-indigo-600/30"
               >
                 <span>Tiếp tục (Xem mặc định)</span>
@@ -214,6 +221,19 @@ export const OnboardingModal: React.FC = () => {
                 <p className="text-[11px] text-slate-500">Cường độ nhắc</p>
                 <p className="text-lg font-bold text-emerald-400 mt-0.5 capitalize">{currentSelectedProfile.reminderIntensity}</p>
               </div>
+            </div>
+
+            {/* Weekly Work Group Budget Setup (PRD v0.3.63 B4.1) */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div>
+                <h5 className="text-xs font-bold text-slate-900">
+                  {t('goals:workgroups.onboardingStepTitle', 'Phân bổ ngân sách nhóm việc theo tuần')}
+                </h5>
+                <p className="text-[11px] text-slate-500">
+                  {t('goals:workgroups.onboardingStepDesc', 'Chọn mẫu phù hợp hoặc tự điều chỉnh số giờ bạn muốn ưu tiên mỗi tuần.')}
+                </p>
+              </div>
+              <WorkGroupSetupPanel compact />
             </div>
 
             {/* Weekly Top Focus Prompt */}

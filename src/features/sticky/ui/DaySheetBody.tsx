@@ -40,6 +40,7 @@ import { Clock, Trash2, Copy, Calendar, X, RotateCw, Play, Square, AlertTriangle
 import { expandOccurrences, EventOccurrence } from '@/domain/events';
 import { defaultLunarProvider } from '@/domain/lunar';
 import { fetchIOSCalendarOccurrences, EventDetailModal } from '@/features/events';
+import { resolveItemGroup, suggestWorkGroup } from '@/features/workgroups';
 
 export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
   const { t } = useT();
@@ -71,6 +72,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
     setCheckInBlock,
     setCheckInModalOpen,
     scheduledEvents,
+    workGroups,
   } = useApp();
   const day = note.date!;
   const today = getDeviceCalendarDate();
@@ -102,6 +104,86 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
   // PRD v0.3.61 Part H3 & H5: Past-time ongoing prompt & auto-recorded review state
   const [ongoingPastPrompt, setOngoingPastPrompt] = useState<{ itemId: string; title: string; start: string; end: string } | null>(null);
   const [reviewAutoItemId, setReviewAutoItemId] = useState<string | null>(null);
+  const [groupPopoverItemId, setGroupPopoverItemId] = useState<string | null>(null);
+
+  // PRD v0.3.63 Part B4.2: Group color dot at start of task row (solid for goal/direct group; faint suggested for untagged; tap to switch)
+  const renderGroupDot = (it: DailyCardItem & { isTemplateBlock?: boolean }) => {
+    if (it.isTemplateBlock || (it as any).isScheduledEvent) return null;
+    const activeGroups = (workGroups || []).filter(g => !g.archived);
+    if (activeGroups.length === 0) return null;
+
+    const resolved = resolveItemGroup(it, goals, activeGroups);
+    const hasExplicitOrGoal = resolved.groupId !== 'uncategorized' && Boolean(resolved.group);
+    const suggested = !hasExplicitOrGoal && !it.goalId
+      ? suggestWorkGroup({ text: it.text, groups: activeGroups, historyItems: dailyCardItems, goals })
+      : null;
+
+    const dotGroup = hasExplicitOrGoal ? resolved.group : suggested?.group;
+    const isSuggestedOnly = !hasExplicitOrGoal && Boolean(suggested?.group);
+    const dotColor = dotGroup?.color || '#CBD5E1';
+    const dotTitle = hasExplicitOrGoal && dotGroup
+      ? t('journal:groupDotTooltip', { name: dotGroup.name, defaultValue: `Nhóm: ${dotGroup.name} · Chạm để đổi` })
+      : isSuggestedOnly && dotGroup
+        ? t('journal:groupSuggestedTooltip', { name: dotGroup.name, defaultValue: `Gợi ý nhóm: ${dotGroup.name} · Chạm để xác nhận hoặc đổi` })
+        : t('journal:chooseWorkGroup', 'Chọn nhóm việc');
+
+    const isOpen = groupPopoverItemId === it.id;
+
+    return (
+      <div className="relative flex items-center shrink-0">
+        <button
+          type="button"
+          title={dotTitle}
+          onClick={(e) => {
+            e.stopPropagation();
+            setGroupPopoverItemId(prev => (prev === it.id ? null : it.id));
+          }}
+          className={`w-2.5 h-2.5 rounded-full shrink-0 transition-transform hover:scale-125 cursor-pointer ${
+            isSuggestedOnly ? 'opacity-45 ring-1 ring-slate-400/60' : hasExplicitOrGoal ? 'opacity-100' : 'opacity-40'
+          }`}
+          style={{ backgroundColor: dotColor }}
+        />
+        {isOpen && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute left-0 top-5 z-50 w-52 p-1.5 rounded-xl bg-white border border-slate-200 shadow-lg space-y-0.5 text-[11px]"
+          >
+            <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+              {t('journal:chooseWorkGroup', 'Chọn nhóm việc')}
+            </div>
+            {activeGroups.map(gr => (
+              <button
+                key={gr.id}
+                type="button"
+                onClick={() => {
+                  updateDailyCardItem(it.id, { groupId: gr.id });
+                  setGroupPopoverItemId(null);
+                  showToast?.(t('journal:workGroupAssignedToast', { name: gr.name, defaultValue: `Đã gắn nhóm "${gr.name}"` }));
+                }}
+                className={`w-full px-2 py-1 rounded-lg flex items-center gap-2 text-left transition-colors cursor-pointer ${
+                  resolved.groupId === gr.id ? 'bg-slate-100 font-semibold text-slate-900' : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: gr.color }} />
+                <span className="truncate">{gr.name}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                updateDailyCardItem(it.id, { groupId: undefined });
+                setGroupPopoverItemId(null);
+              }}
+              className="w-full px-2 py-1 rounded-lg flex items-center gap-2 text-left text-slate-500 hover:bg-slate-50 cursor-pointer"
+            >
+              <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-slate-300" />
+              <span className="truncate">{t('goals:workgroups.uncategorized', 'Chưa gắn nhóm')}</span>
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const applyPastTaskBehavior = (itemId: string, title: string, start?: string, end?: string, estMins?: number) => {
     if (!start || !itemId) return;
@@ -2363,6 +2445,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                 </button>
               </div>
 
+              {renderGroupDot(it)}
               <button title="Chạm để đánh dấu xong" onClick={() => handleToggleItem(it)}
                 className="font-semibold tabular-nums shrink-0 cursor-pointer" style={{ color: c.ink }}>{it.start}</button>
               {renderText(it)}
@@ -2705,6 +2788,7 @@ export const DaySheetBody: React.FC<{ note: StickyNote }> = ({ note }) => {
                   <X className="w-3 h-3 stroke-[1.5]" />
                 </button>
               </div>
+              {renderGroupDot(it)}
               {renderText(it)}
               {/* v0.3.34 Part B: Play button on selected row / hover */}
               <button
